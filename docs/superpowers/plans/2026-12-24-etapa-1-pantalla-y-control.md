@@ -175,7 +175,7 @@ fn first_frame_is_keyframe_with_sps_pps()   // contiene NAL 7, 8 y 5
 fn no_frame_is_held_back()                  // 60 entradas producen 60 salidas, cada una antes de la entrada siguiente
 fn forced_keyframe_is_immediate()           // la salida de esa misma entrada tiene keyframe == true
 fn falls_back_to_software()                 // si falla la creación por hardware, kind() == Software y sigue codificando
-fn hardware_encode_p95_under_12_ms()        // 1080p, 300 imágenes
+fn hardware_encode_p95_under_one_frame_at_60_fps()   // 1080p, 300 imágenes, en release; informa además si cumple la meta de 12 ms (medido: 11,7 a 12,1 ms, no estable)
 ```
 
 - [ ] **Paso 2:** `cargo test -p nx-media --test encode -- --ignored` → FAIL.

@@ -316,6 +316,24 @@ mod tests {
     }
 
     #[test]
+    fn cursor_reaches_every_edge_of_a_portrait_screen() {
+        // Windows gives the position over the upright desktop, so on a rotated
+        // monitor only the size is different.
+        let mut c = CursorTracker::default();
+        let mut at = |x, y| {
+            c.moved(Some((x, y)));
+            match c.position(crate::Rotation::Clockwise90.turn((1920, 1080))) {
+                ControlMessage::Cursor { x, y, .. } => (x, y),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(at(0, 0), (0, 0));
+        assert_eq!(at(1079, 0), (65535, 0));
+        assert_eq!(at(0, 1919), (0, 65535));
+        assert_eq!(at(1079, 1919), (65535, 65535));
+    }
+
+    #[test]
     fn hidden_cursor_keeps_its_last_position() {
         let mut c = CursorTracker::default();
         c.moved(Some((1919, 0)));

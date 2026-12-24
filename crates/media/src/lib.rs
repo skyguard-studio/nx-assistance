@@ -21,7 +21,7 @@ use windows::Win32::UI::HiDpi::{
 
 pub use capture::{CaptureEvent, Capturer};
 pub use convert::Converter;
-pub use gpu::{Frame, Gpu};
+pub use gpu::{Frame, Gpu, Rotation};
 pub use slot::LatestSlot;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +31,8 @@ pub enum MediaError {
     /// adapter. Start again from `Gpu::primary`.
     DeviceLost,
     InvalidSize,
+    /// The monitor is rotated and this GPU cannot turn the image upright.
+    RotationUnsupported,
     Windows(windows::core::Error),
 }
 
@@ -40,6 +42,7 @@ impl fmt::Display for MediaError {
             Self::NoPrimaryMonitor => f.write_str("no primary monitor"),
             Self::DeviceLost => f.write_str("graphics device lost"),
             Self::InvalidSize => f.write_str("invalid image size"),
+            Self::RotationUnsupported => f.write_str("the GPU cannot rotate the image"),
             Self::Windows(e) => write!(f, "Windows error: {e}"),
         }
     }

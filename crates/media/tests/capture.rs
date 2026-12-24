@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use nx_media::{CaptureEvent, Capturer, Converter, Frame, Gpu, declare_dpi_awareness};
+use nx_media::{CaptureEvent, Capturer, Converter, Frame, Gpu, Rotation, declare_dpi_awareness};
 use nx_protocol::{ControlMessage, MAX_CURSOR_SIDE};
 use windows::Win32::Foundation::{COLORREF, HWND, POINT};
 use windows::Win32::Graphics::Direct3D11::*;
@@ -153,9 +153,23 @@ fn capture_colour(capturer: &mut Capturer, window: &TestWindow, colour: [u8; 3])
     panic!("no frame showed the test colour within a second");
 }
 
-/// A frame of one colour, made without capturing anything.
-fn solid_frame(gpu: &Gpu, width: u32, height: u32, [r, g, b]: [u8; 3]) -> Frame {
-    let pixels = [b, g, r, 255].repeat((width * height) as usize);
+fn solid_frame(gpu: &Gpu, width: u32, height: u32, colour: [u8; 3]) -> Frame {
+    drawn_frame(gpu, width, height, |_, _| colour)
+}
+
+/// A frame made without capturing anything.
+fn drawn_frame(
+    gpu: &Gpu,
+    width: u32,
+    height: u32,
+    colour_at: impl Fn(u32, u32) -> [u8; 3],
+) -> Frame {
+    let pixels: Vec<u8> = (0..width * height)
+        .flat_map(|i| {
+            let [r, g, b] = colour_at(i % width, i / width);
+            [b, g, r, 255]
+        })
+        .collect();
     let desc = D3D11_TEXTURE2D_DESC {
         Width: width,
         Height: height,
@@ -186,25 +200,35 @@ fn solid_frame(gpu: &Gpu, width: u32, height: u32, [r, g, b]: [u8; 3]) -> Frame 
         texture: texture.unwrap(),
         width,
         height,
+        rotation: Rotation::None,
         captured_at: Instant::now(),
     }
 }
 
-fn assert_nv12_colour(frame: &Frame, [y, u, v]: [u8; 3]) {
-    let (bytes, pitch) = read_back(frame);
-    let (w, h) = (frame.width as usize, frame.height as usize);
-    let near = |a: u8, b: u8| a.abs_diff(b) <= 3;
+fn assert_nv12_colour(frame: &Frame, colour: [u8; 3]) {
     // Corners included: a wrong size or scale leaves a border.
-    for (row, col) in [(0, 0), (h / 2, w / 2), (h - 1, w - 1)] {
-        let luma = bytes[row * pitch + col];
-        let chroma = (h + row / 2) * pitch + col / 2 * 2;
-        let got = [luma, bytes[chroma], bytes[chroma + 1]];
-        assert!(
-            near(got[0], y) && near(got[1], u) && near(got[2], v),
-            "at row {row}, column {col}: {got:?}, expected {:?}",
-            [y, u, v]
-        );
+    assert_nv12_corners(frame, [colour; 4]);
+    assert_nv12_pixel(frame, frame.width / 2, frame.height / 2, colour);
+}
+
+/// Top left, top right, bottom left and bottom right.
+fn assert_nv12_corners(frame: &Frame, colours: [[u8; 3]; 4]) {
+    let (right, bottom) = (frame.width - 1, frame.height - 1);
+    let corners = [(0, 0), (right, 0), (0, bottom), (right, bottom)];
+    for ((x, y), colour) in corners.into_iter().zip(colours) {
+        assert_nv12_pixel(frame, x, y, colour);
     }
+}
+
+fn assert_nv12_pixel(frame: &Frame, x: u32, y: u32, expected: [u8; 3]) {
+    let (bytes, pitch) = read_back(frame);
+    let (x, y, h) = (x as usize, y as usize, frame.height as usize);
+    let chroma = (h + y / 2) * pitch + x / 2 * 2;
+    let got = [bytes[y * pitch + x], bytes[chroma], bytes[chroma + 1]];
+    assert!(
+        got.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 3),
+        "at {x}, {y}: {got:?}, expected {expected:?}"
+    );
 }
 
 #[test]
@@ -335,6 +359,48 @@ fn converts_to_even_nv12() {
     assert_eq!(desc.Format, DXGI_FORMAT_NV12);
     // BT.709, limited range.
     assert_nv12_colour(&out, [63, 102, 240]);
+}
+
+#[test]
+#[ignore = "hardware"]
+fn rotated_monitors_come_out_upright() {
+    const R: [u8; 3] = [63, 102, 240];
+    const G: [u8; 3] = [173, 42, 26];
+    const B: [u8; 3] = [32, 240, 118];
+    const W: [u8; 3] = [235, 128, 128];
+    let gpu = Gpu::primary().unwrap();
+    let mut converter = Converter::new(&gpu).unwrap();
+    // As Windows gives it: red, green / blue, white.
+    let panel = || {
+        drawn_frame(&gpu, 640, 360, |x, y| match (x < 320, y < 180) {
+            (true, true) => [255, 0, 0],
+            (false, true) => [0, 255, 0],
+            (true, false) => [0, 0, 255],
+            (false, false) => [255, 255, 255],
+        })
+    };
+    // One converter for all: rotation may change with the sizes unchanged.
+    for (rotation, width, height, corners) in [
+        (Rotation::None, 640, 360, [R, G, B, W]),
+        (Rotation::Clockwise90, 360, 640, [B, R, W, G]),
+        (Rotation::Clockwise270, 360, 640, [G, W, R, B]),
+        (Rotation::Clockwise180, 640, 360, [W, B, G, R]),
+        (Rotation::None, 640, 360, [R, G, B, W]),
+    ] {
+        let source = Frame {
+            width,
+            height,
+            rotation,
+            ..panel()
+        };
+        for (out_w, out_h) in [(width, height), (width / 2, height / 2)] {
+            eprintln!("{rotation:?}, {out_w} x {out_h}");
+            let out = converter.convert(&source, out_w, out_h).unwrap();
+            assert_eq!((out.width, out.height), (out_w, out_h));
+            assert_eq!(out.rotation, Rotation::None);
+            assert_nv12_corners(&out, corners);
+        }
+    }
 }
 
 #[test]

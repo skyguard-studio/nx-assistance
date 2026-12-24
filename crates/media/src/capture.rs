@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::core::Interface;
 
 use crate::cursor::{CursorTracker, Shape};
-use crate::{Frame, Gpu, MediaError};
+use crate::{Frame, Gpu, MediaError, Rotation};
 
 /// Wait between attempts to capture again after losing access.
 const RETRY: Duration = Duration::from_millis(200);
@@ -53,6 +53,7 @@ impl Capturer {
         Session::new(Duplicator {
             gpu: gpu.clone(),
             duplication: None,
+            rotation: Rotation::None,
             size: None,
             cursor: CursorTracker::default(),
         })
@@ -214,6 +215,8 @@ impl State {
 struct Duplicator {
     gpu: Gpu,
     duplication: Option<IDXGIOutputDuplication>,
+    rotation: Rotation,
+    /// As seen on the monitor, like everything this sends.
     size: Option<(u32, u32)>,
     cursor: CursorTracker,
 }
@@ -222,7 +225,11 @@ impl Desktop for Duplicator {
     fn open(&mut self) -> Result<(), OpenError> {
         // Windows limits how many exist, so let go of the old one first.
         self.duplication = None;
-        self.duplication = Some(self.duplicate()?);
+        let duplication = self.duplicate()?;
+        // Rotating the monitor ends the duplication, so this stays true.
+        // SAFETY: no pointers involved.
+        self.rotation = unsafe { duplication.GetDesc() }.Rotation.into();
+        self.duplication = Some(duplication);
         Ok(())
     }
 
@@ -237,7 +244,7 @@ impl Desktop for Duplicator {
         let Some(update) = Update::acquire(&duplication, timeout)? else {
             return Ok(());
         };
-        let size = (update.desc.Width, update.desc.Height);
+        let size = self.rotation.turn((update.desc.Width, update.desc.Height));
         if self.size.replace(size).is_some_and(|old| old != size) {
             events.push_back(CaptureEvent::Resized {
                 width: size.0,
@@ -268,7 +275,7 @@ impl Desktop for Duplicator {
         // Without a present time only the pointer changed, or it is the black
         // image that comes first; Windows then sends the whole screen.
         if update.info.LastPresentTime != 0 {
-            events.push_back(CaptureEvent::Frame(update.copy(&self.gpu)?));
+            events.push_back(CaptureEvent::Frame(update.copy(&self.gpu, self.rotation)?));
         }
         Ok(())
     }
@@ -360,7 +367,7 @@ impl<'a> Update<'a> {
         Ok(Shape::decode(&info, &data).map(|shape| (info.HotSpot, shape)))
     }
 
-    fn copy(&self, gpu: &Gpu) -> Result<Frame, MediaError> {
+    fn copy(&self, gpu: &Gpu, rotation: Rotation) -> Result<Frame, MediaError> {
         let D3D11_TEXTURE2D_DESC {
             Width: width,
             Height: height,
@@ -371,10 +378,12 @@ impl<'a> Update<'a> {
         // SAFETY: same device, size and format. The copy is queued before the
         // image is given back, and Windows waits for it.
         unsafe { gpu.context.CopyResource(&texture, &self.texture) };
+        let (width, height) = rotation.turn((width, height));
         Ok(Frame {
             texture,
             width,
             height,
+            rotation,
             captured_at: self.acquired_at,
         })
     }

@@ -4,6 +4,9 @@
 //! that arrives comes from an untrusted peer: this crate limits its size and
 //! amount and does not look inside.
 //!
+//! The tests that connect need the simulated network:
+//! `cargo test -p nx-transport --features test-net`.
+//!
 //! Nothing here logs. `str0m` does, through `tracing`: below the `warn` level
 //! it includes session details, so no application may record that level for it.
 
@@ -18,6 +21,7 @@ use std::fmt;
 pub use host::HostPeer;
 #[cfg(feature = "test-net")]
 pub use impair::TestNet;
+pub use video::VideoSender;
 
 /// The data channels, which the technician opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,3 +125,9 @@ impl fmt::Display for TransportError {
 }
 
 impl std::error::Error for TransportError {}
+
+/// Cargo skips `tests/host.rs` without a word, so this says it.
+#[cfg(all(test, not(feature = "test-net")))]
+#[test]
+#[ignore = "the connection tests did not run: they need --features test-net"]
+fn connection_tests() {}

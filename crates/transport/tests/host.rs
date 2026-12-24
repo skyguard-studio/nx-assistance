@@ -3,6 +3,9 @@
 mod common;
 
 use std::net::UdpSocket;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use common::{Connected, Seen, Technician, frame};
@@ -42,9 +45,13 @@ async fn connect_with(
 }
 
 async fn next_event(host: &mut HostPeer) -> HostEvent {
-    tokio::time::timeout(PATIENCE, host.next_event())
+    next_event_within(host, PATIENCE).await
+}
+
+async fn next_event_within(host: &mut HostPeer, time: Duration) -> HostEvent {
+    tokio::time::timeout(time, host.next_event())
         .await
-        .expect("no event in 5 s")
+        .expect("no event in time")
         .expect("no more events")
 }
 
@@ -228,6 +235,157 @@ async fn keyframe_request_after_loss() {
     assert!(decoded.len() > captured.len() / 2);
 }
 
+/// A capture thread that encodes only when there is room. A keyframe is much
+/// larger than the rest, and there is one every 2 s besides those requested.
+#[tokio::test]
+async fn respecting_readiness_keeps_every_frame_decodable() {
+    let _turn = turn().await;
+    let net = TestNet {
+        rate_bps: Some(10_000_000),
+        delay_ms: 10,
+        ..LOOPBACK
+    };
+    let (mut host, mut technician) = connect(net).await;
+    let video = host.video_sender();
+    let keyframe_wanted = Arc::new(AtomicBool::new(true));
+    let wanted = keyframe_wanted.clone();
+    let capture = thread::spawn(move || {
+        let mut captured = Vec::new();
+        let start = Instant::now();
+        let mut tick = start;
+        while tick < start + 2 * PATIENCE {
+            thread::sleep(tick.saturating_duration_since(Instant::now()));
+            assert!(video.wait_ready(), "still connected");
+            let index = captured.len() as u32;
+            let keyframe = wanted.swap(false, Ordering::Relaxed) || index % 120 == 119;
+            let frame = frame(index, keyframe, if keyframe { 150_000 } else { 8_000 });
+            captured.push(frame.captured_at);
+            video.send(frame);
+            tick = (tick + FRAME_TIME).max(Instant::now());
+        }
+        captured
+    });
+    let mut requests = 0;
+    while !capture.is_finished() {
+        let event = tokio::time::timeout(FRAME_TIME, host.next_event()).await;
+        if let Ok(Some(HostEvent::KeyframeRequested)) = event {
+            requests += 1;
+            keyframe_wanted.store(true, Ordering::Relaxed);
+        }
+    }
+    let end = Instant::now();
+    let captured = capture.join().unwrap();
+    // The last ones are still on their way.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let mut decoded = 0;
+    let mut newest = None;
+    let mut worst = Duration::ZERO;
+    while let Ok(seen) = technician.seen.try_recv() {
+        if let Seen::Frame(f) = seen
+            && f.decodable
+        {
+            let captured_at = captured[f.index as usize];
+            decoded += 1;
+            worst = worst.max(f.received_at - captured_at);
+            if f.received_at <= end {
+                newest = Some(captured_at);
+            }
+        }
+    }
+    let age = end - newest.expect("some frame");
+    println!(
+        "{decoded} of {} decoded, {requests} requests, newest {age:?} old, worst delay {worst:?}",
+        captured.len()
+    );
+    assert!(captured.len() > 200, "{} frames", captured.len());
+    assert!(decoded * 100 >= captured.len() * 95);
+    assert!(age < Duration::from_millis(500), "{age:?}");
+}
+
+#[tokio::test]
+async fn readiness_follows_the_connection() {
+    let _turn = turn().await;
+    let (technician, offer) = Technician::new().await;
+    let (mut host, answer) = HostPeer::accept_with(&offer, &[], LOOPBACK).await.unwrap();
+    assert!(!host.ready_for_video(), "not connected yet");
+    let video = host.video_sender();
+    let waiting = thread::spawn(move || video.wait_ready());
+    let mut technician = technician.start(&answer);
+    while next_event(&mut host).await != (HostEvent::Connected { relayed: false }) {}
+    assert!(finish(waiting).await);
+    while !matches!(technician.next().await, Seen::Connected) {}
+
+    assert!(host.ready_for_video());
+    host.send_video(frame(0, true, 100_000));
+    assert!(!host.ready_for_video(), "that frame has not left yet");
+    technician.next_frame().await;
+    let video = host.video_sender();
+    assert!(finish(thread::spawn(move || video.wait_ready())).await);
+}
+
+#[tokio::test]
+async fn discarded_frames_leave_room_for_the_next() {
+    let _turn = turn().await;
+    let (mut host, _technician) = connect(LOOPBACK).await;
+    // Nothing before it, so it is not sent.
+    host.send_video(frame(0, false, 1_000));
+    while next_event(&mut host).await != HostEvent::KeyframeRequested {}
+    let video = host.video_sender();
+    assert!(finish(thread::spawn(move || video.wait_ready())).await);
+}
+
+#[derive(Debug)]
+enum Ending {
+    Close,
+    Drop,
+    TechnicianLeaves,
+}
+
+#[tokio::test]
+async fn waiting_for_readiness_stops_with_the_connection() {
+    let _turn = turn().await;
+    // So slow that a frame keeps the next one waiting for much longer than the
+    // test lasts.
+    let net = TestNet {
+        rate_bps: Some(200_000),
+        ..LOOPBACK
+    };
+    for ending in [Ending::Close, Ending::Drop, Ending::TechnicianLeaves] {
+        let (mut host, technician) = connect(net).await;
+        let video = host.video_sender();
+        host.send_video(frame(0, true, 10_000_000));
+        let waiting = {
+            let video = video.clone();
+            thread::spawn(move || video.wait_ready())
+        };
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!waiting.is_finished(), "{ending:?}: did not wait");
+        match ending {
+            Ending::Close => host.close().await,
+            Ending::Drop => drop(host),
+            Ending::TechnicianLeaves => {
+                drop(technician);
+                while next_event_within(&mut host, 2 * PATIENCE).await != HostEvent::Disconnected {}
+            }
+        }
+        assert!(!finish(waiting).await, "{ending:?}");
+        // It is final, whatever is sent.
+        video.send(frame(1, true, 1_000));
+        assert!(!video.is_ready() && !video.wait_ready(), "{ending:?}");
+    }
+}
+
+/// The result of a thread that must end by itself at once.
+async fn finish(thread: thread::JoinHandle<bool>) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while !thread.is_finished() {
+        assert!(Instant::now() < deadline, "still waiting");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    thread.join().unwrap()
+}
+
 #[tokio::test]
 async fn skipped_frames_ask_for_a_keyframe() {
     let _turn = turn().await;
@@ -273,6 +431,41 @@ async fn unexpected_messages_are_discarded() {
         host.send(Channel::Control, too_large),
         Err(TransportError::MessageTooLarge)
     );
+}
+
+/// Anybody who finds the port can send to it, and packets are always waiting.
+#[tokio::test]
+async fn a_flood_of_junk_does_not_stop_the_video() {
+    let _turn = turn().await;
+    let (technician, offer) = Technician::new().await;
+    let (mut host, answer) = HostPeer::accept_with(&offer, &[], LOOPBACK).await.unwrap();
+    let port = port_of(&answer);
+    let mut technician = technician.start(&answer);
+    while next_event(&mut host).await != (HostEvent::Connected { relayed: false }) {}
+    while !matches!(technician.next().await, Seen::Connected) {}
+
+    let flooding = Arc::new(AtomicBool::new(true));
+    // One does not look like anything, and the other like video of somebody.
+    let floods = [0xff, 0x80].map(|first| {
+        let flooding = flooding.clone();
+        thread::spawn(move || {
+            let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+            while flooding.load(Ordering::Relaxed) {
+                let _ = socket.send_to(&[first; 40], ("127.0.0.1", port));
+            }
+        })
+    });
+    stream(&mut host, 8_000, Duration::from_secs(2)).await;
+    flooding.store(false, Ordering::Relaxed);
+    for flood in floods {
+        flood.join().unwrap();
+    }
+    let mut decoded = 0;
+    while let Ok(seen) = technician.seen.try_recv() {
+        decoded += u32::from(matches!(seen, Seen::Frame(f) if f.decodable));
+    }
+    println!("{decoded} of 120 decoded under the flood");
+    assert!(decoded >= 60, "{decoded}");
 }
 
 #[tokio::test]

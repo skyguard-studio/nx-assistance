@@ -1,15 +1,19 @@
 //! What goes from the encoder to `rtc`: which frames, and when.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use nx_media::{EncodedFrame, LatestSlot};
 use str0m::bwe::Bitrate;
 use str0m::media::{MediaTime, Mid, Pt};
 use str0m::{Rtc, RtcError};
+use tokio::sync::Notify;
 
-/// Share of the estimate that video may take when there is too much of it. The
-/// rest lets the queues of the network empty, which are full after any excess.
+/// Share of the estimate that video may take when there is too much of it. Any
+/// excess fills the queues of the network, and they only empty again if less
+/// is sent than fits. Without this, images stayed about 500 ms late on a
+/// simulated network of 1 Mbps.
 const VIDEO_SHARE: f64 = 0.85;
 /// How far ahead of that share a frame may go, since their sizes vary.
 const VIDEO_SLACK: Duration = Duration::from_millis(40);
@@ -17,22 +21,118 @@ const VIDEO_SLACK: Duration = Duration::from_millis(40);
 /// the technician can cause them.
 const KEYFRAME_REQUEST_SPACING: Duration = Duration::from_millis(100);
 
+/// Puts frames on a connection from any thread, such as the one that captures.
+///
+/// It does not keep the connection open.
+#[derive(Clone)]
+pub struct VideoSender(pub(crate) Arc<VideoQueue>);
+
+impl VideoSender {
+    /// See `HostPeer::ready_for_video`.
+    pub fn is_ready(&self) -> bool {
+        *self.0.room() == Room::Free
+    }
+
+    /// Blocks until a frame encoded now would be sent at once, and returns
+    /// `false` if the connection is over instead. Not for async code.
+    ///
+    /// Capturing and encoding only then makes every frame count: none is
+    /// replaced, so the ones after it can be decoded without a new keyframe.
+    pub fn wait_ready(&self) -> bool {
+        let waited = self
+            .0
+            .room_changed
+            .wait_while(self.0.room(), |room| *room == Room::Taken);
+        *waited.unwrap_or_else(PoisonError::into_inner) == Room::Free
+    }
+
+    /// See `HostPeer::send_video`.
+    pub fn send(&self, f: EncodedFrame) {
+        self.0.put(f);
+    }
+}
+
+/// Whether another frame can be sent.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Room {
+    Free,
+    /// Not connected yet, or the previous frame has not left.
+    Taken,
+    /// The connection is over. It does not change any more.
+    Closed,
+}
+
 /// The way of the frames to the network thread.
-#[derive(Default)]
 pub(crate) struct VideoQueue {
-    /// The only frame that may wait, with its number.
+    /// The only frame that may wait, with its number. It changes only with
+    /// `room` locked, so that both always agree.
     frame: LatestSlot<(u64, EncodedFrame)>,
     next: AtomicU64,
+    room: Mutex<Room>,
+    room_changed: Condvar,
+    /// Tells the network thread that there is a frame.
+    wake: Arc<Notify>,
 }
 
 impl VideoQueue {
-    pub(crate) fn put(&self, frame: EncodedFrame) {
-        let number = self.next.fetch_add(1, Ordering::Relaxed);
-        self.frame.put((number, frame));
+    pub(crate) fn new(wake: Arc<Notify>) -> Self {
+        Self {
+            frame: LatestSlot::new(),
+            next: AtomicU64::new(0),
+            room: Mutex::new(Room::Taken),
+            room_changed: Condvar::new(),
+            wake,
+        }
     }
 
+    fn room(&self) -> MutexGuard<'_, Room> {
+        self.room.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn put(&self, frame: EncodedFrame) {
+        let mut room = self.room();
+        if *room == Room::Closed {
+            return;
+        }
+        *room = Room::Taken;
+        let number = self.next.fetch_add(1, Ordering::Relaxed);
+        self.frame.put((number, frame));
+        drop(room);
+        self.wake.notify_one();
+    }
+
+    /// The waiting frame. If there is none, the next one can go at once.
     fn take(&self) -> Option<(u64, EncodedFrame)> {
-        self.frame.take(Duration::ZERO)
+        let mut room = self.room();
+        let frame = self.frame.take(Duration::ZERO);
+        self.set_room(
+            &mut room,
+            if frame.is_some() {
+                Room::Taken
+            } else {
+                Room::Free
+            },
+        );
+        frame
+    }
+
+    /// The next frame would have to wait.
+    fn block(&self) {
+        self.set_room(&mut self.room(), Room::Taken);
+    }
+
+    /// The connection is over: wakes whoever waits.
+    pub(crate) fn close(&self) {
+        let mut room = self.room();
+        self.frame.take(Duration::ZERO);
+        self.set_room(&mut room, Room::Closed);
+    }
+
+    fn set_room(&self, room: &mut Room, new: Room) {
+        if *room != new && *room != Room::Closed {
+            *room = new;
+            self.room_changed.notify_all();
+        }
     }
 }
 
@@ -86,30 +186,23 @@ impl VideoTrack {
     /// Hands the waiting frame to `rtc`, if there is one and it can go now.
     pub(crate) fn send_waiting(
         &mut self,
+        now: Instant,
         rtc: &mut Rtc,
         queue: &VideoQueue,
     ) -> Result<bool, RtcError> {
-        let now = Instant::now();
-        if self.budget.open_at().is_some_and(|at| at > now) {
+        if self.budget.open_at().is_some_and(|at| at > now) || self.is_leaving(rtc) {
+            queue.block();
             return Ok(false);
         }
-        // `rtc` sends at the estimated rate, and what does not fit waits inside
-        // it, where it cannot be replaced by something newer. So a frame goes
-        // in only when all of the previous one is out.
-        let mut api = rtc.direct_api();
-        let stream = api.stream_tx_by_mid(self.mid, None);
-        let busy = stream
-            .and_then(|stream| stream.queue_info())
-            .is_some_and(|info| info.first_unsent().is_some());
-        if busy {
-            return Ok(false);
-        }
-        let Some((number, frame)) = queue.take() else {
-            return Ok(false);
+        // A discarded frame leaves room for the next one.
+        let frame = loop {
+            let Some((number, frame)) = queue.take() else {
+                return Ok(false);
+            };
+            if self.gate.admit(number, frame.keyframe) {
+                break frame;
+            }
         };
-        if !self.gate.admit(number, frame.keyframe) {
-            return Ok(false);
-        }
         let media_time = self.media_time(frame.captured_at);
         let Some(writer) = rtc.writer(self.mid) else {
             return Ok(false);
@@ -117,6 +210,18 @@ impl VideoTrack {
         self.budget.spend(now, frame.annex_b.len());
         writer.write(self.pt, frame.captured_at, media_time, frame.annex_b)?;
         Ok(true)
+    }
+
+    /// Whether part of the previous frame, or something sent again, still waits
+    /// inside `rtc`.
+    ///
+    /// `rtc` sends at the estimated rate, and what waits in it cannot be
+    /// replaced by something newer. So nothing goes in until it is empty.
+    fn is_leaving(&self, rtc: &mut Rtc) -> bool {
+        rtc.direct_api()
+            .stream_tx_by_mid(self.mid, None)
+            .and_then(|stream| stream.queue_info())
+            .is_some_and(|info| info.first_unsent().is_some())
     }
 
     /// Different for each frame, since that is what tells them apart.
@@ -209,9 +314,129 @@ impl VideoGate {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+    use std::net::SocketAddr;
+
+    use str0m::media::{Direction, MediaKind};
+    use str0m::net::{Protocol, Receive, Transmit};
+    use str0m::{Candidate, Input, Output};
+
     use super::*;
 
     const MS: Duration = Duration::from_millis(1);
+    const HOST_PORT: u16 = 1;
+
+    fn frame(keyframe: bool, bytes: usize) -> EncodedFrame {
+        let mut annex_b = vec![0, 0, 0, 1, if keyframe { 0x65 } else { 0x41 }];
+        annex_b.resize(bytes, 0xaa);
+        EncodedFrame {
+            annex_b,
+            keyframe,
+            captured_at: Instant::now(),
+        }
+    }
+
+    /// Two sides connected without sockets, where time goes at will.
+    struct Pair {
+        now: Instant,
+        host: Rtc,
+        technician: Rtc,
+    }
+
+    impl Pair {
+        fn connect() -> (Self, Mid) {
+            let now = Instant::now();
+            let build = |port| {
+                let mut rtc = Rtc::builder()
+                    .clear_codecs()
+                    .enable_h264(true)
+                    .enable_bwe(Some(Bitrate::mbps(4)))
+                    .build(now);
+                let address = SocketAddr::from(([127, 0, 0, 1], port));
+                rtc.add_local_candidate(Candidate::host(address, "udp").unwrap());
+                rtc
+            };
+            let (mut host, mut technician) = (build(HOST_PORT), build(HOST_PORT + 1));
+            let mut changes = technician.sdp_api();
+            let mid = changes.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
+            let (offer, pending) = changes.apply().unwrap();
+            let answer = host.sdp_api().accept_offer(offer).unwrap();
+            technician.sdp_api().accept_answer(pending, answer).unwrap();
+            let mut pair = Self {
+                now,
+                host,
+                technician,
+            };
+            while !(pair.host.is_connected() && pair.technician.is_connected()) {
+                assert!(pair.now < now + 5000 * MS, "not connected");
+                pair.advance();
+            }
+            (pair, mid)
+        }
+
+        /// Lets 1 ms go by.
+        fn advance(&mut self) {
+            self.now += MS;
+            let mut packets = VecDeque::new();
+            for rtc in [&mut self.host, &mut self.technician] {
+                rtc.handle_input(Input::Timeout(self.now)).unwrap();
+                drain(rtc, &mut packets);
+            }
+            while let Some(p) = packets.pop_front() {
+                let to = match p.destination.port() {
+                    HOST_PORT => &mut self.host,
+                    _ => &mut self.technician,
+                };
+                let packet = Receive::new(Protocol::Udp, p.source, p.destination, &p.contents);
+                to.handle_input(Input::Receive(self.now, packet.unwrap()))
+                    .unwrap();
+                drain(to, &mut packets);
+            }
+        }
+    }
+
+    fn drain(rtc: &mut Rtc, packets: &mut VecDeque<Transmit>) {
+        loop {
+            match rtc.poll_output().unwrap() {
+                Output::Timeout(_) => break,
+                Output::Transmit(packet) => packets.push_back(packet),
+                Output::Event(_) => {}
+            }
+        }
+    }
+
+    /// The budget does not know about packets sent again, so it can allow a
+    /// frame while `rtc` still has others waiting.
+    #[test]
+    fn nothing_goes_in_behind_packets_that_wait() {
+        let (mut pair, mid) = Pair::connect();
+        let writer = pair.host.writer(mid).unwrap();
+        let pt = writer.payload_params().next().unwrap().pt();
+        // As if everything were paid for.
+        let mut video = VideoTrack::new(pair.now, mid, pt, Bitrate::gbps(100));
+        let queue = VideoQueue::new(Arc::default());
+
+        // 200 ms at 4 Mbps.
+        queue.put(frame(true, 100_000));
+        assert!(
+            video
+                .send_waiting(pair.now, &mut pair.host, &queue)
+                .unwrap()
+        );
+        pair.advance();
+        queue.put(frame(false, 1_000));
+        let mut waited = 0;
+        while !video
+            .send_waiting(pair.now, &mut pair.host, &queue)
+            .unwrap()
+        {
+            assert!(*queue.room() == Room::Taken);
+            assert!(waited < 1000, "never sent");
+            waited += 1;
+            pair.advance();
+        }
+        assert!(waited > 50, "sent after {waited} ms");
+    }
 
     #[test]
     fn gate_holds_back_until_a_keyframe() {

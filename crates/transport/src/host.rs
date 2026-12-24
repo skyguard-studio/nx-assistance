@@ -23,7 +23,7 @@ use windows::Win32::System::Threading::{
 };
 
 use crate::socket::{Datagram, Sockets};
-use crate::video::{VideoQueue, VideoTrack};
+use crate::video::{VideoQueue, VideoSender, VideoTrack};
 use crate::{Channel, HostEvent, TransportError};
 
 /// Where the estimate starts, until the first measurements.
@@ -31,13 +31,16 @@ const INITIAL_BITRATE: Bitrate = Bitrate::mbps(4);
 /// Capacity worth looking for: 20 Mbps of video, which should not take up more
 /// than 85 % of what there is.
 const DESIRED_BITRATE: Bitrate = Bitrate::mbps(24);
-/// Time for the technician to receive the answer and connect.
+/// Time for the technician to receive the answer and connect. It is ample even
+/// for a slow network, and an offer that nobody uses must not stay open.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longest silence of a connected technician. Both sides check the path every
 /// 3 s at most, and ICE by itself would take over 15 s to notice.
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Messages that may wait in each direction: on each channel towards the
-/// technician, and in all from it. 4 MiB of the largest ones.
+/// technician, and in all from it. More than a person makes in seconds, and at
+/// most 4 MiB. If the application leaves more of them unread the connection
+/// ends, as losing the release of a key would be worse.
 const MAX_WAITING_MESSAGES: usize = 256;
 
 /// A connection to a technician. Dropping it ends it.
@@ -77,7 +80,7 @@ impl HostPeer {
         open_sockets: impl Future<Output = Result<Sockets, TransportError>> + Send + 'static,
     ) -> Result<(Self, String), TransportError> {
         let offer_sdp = offer_sdp.to_owned();
-        let shared = Arc::new(Shared::default());
+        let shared = Arc::new(Shared::new());
         let (answer_tx, answer) = oneshot::channel();
         let (finished_tx, finished) = oneshot::channel();
         // Made before waiting: if the caller gives up, it stops the thread.
@@ -100,11 +103,23 @@ impl HostPeer {
     /// comes first, it takes its place.
     ///
     /// Frames depend on the ones before: after skipping any, the rest are
-    /// discarded until a keyframe, asked for with `KeyframeRequested`. Frames
-    /// must come from a single thread, in order.
+    /// discarded until a keyframe, asked for with `KeyframeRequested`. To avoid
+    /// it, encode only when `ready_for_video`. Frames must come from a single
+    /// thread, in order.
     pub fn send_video(&self, f: EncodedFrame) {
-        self.shared.video.put(f);
-        self.shared.wake.notify_one();
+        self.video_sender().send(f);
+    }
+
+    /// Whether a frame encoded now would be sent at once, without waiting for
+    /// another one to leave. It is `false` until connected and once it is over.
+    pub fn ready_for_video(&self) -> bool {
+        self.video_sender().is_ready()
+    }
+
+    /// For the thread that captures and encodes, which can also wait with it
+    /// until `ready_for_video`.
+    pub fn video_sender(&self) -> VideoSender {
+        VideoSender(self.shared.video.clone())
     }
 
     /// Queues a message. It waits if the channel is not open yet.
@@ -149,18 +164,29 @@ impl Drop for HostPeer {
 
 /// What the handle and the network thread share. Its locks are held only to
 /// move values in and out.
-#[derive(Default)]
 struct Shared {
-    video: VideoQueue,
+    video: Arc<VideoQueue>,
     outbox: Mutex<Outbox>,
     events: Mutex<Events>,
     event_added: Notify,
     /// Tells the network thread to look at the rest again.
-    wake: Notify,
+    wake: Arc<Notify>,
     stopping: AtomicBool,
 }
 
 impl Shared {
+    fn new() -> Self {
+        let wake = Arc::new(Notify::new());
+        Self {
+            video: Arc::new(VideoQueue::new(wake.clone())),
+            outbox: Mutex::default(),
+            events: Mutex::default(),
+            event_added: Notify::new(),
+            wake,
+            stopping: AtomicBool::new(false),
+        }
+    }
+
     fn outbox(&self) -> MutexGuard<'_, Outbox> {
         self.outbox.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -311,6 +337,7 @@ struct Farewell<'a>(&'a Shared);
 
 impl Drop for Farewell<'_> {
     fn drop(&mut self) {
+        self.0.video.close();
         for channel in Channel::ALL {
             self.0.outbox().close(channel);
         }
@@ -463,7 +490,7 @@ impl<'a> Connection<'a> {
         let rtc_deadline = self.drain()?;
         let now = Instant::now();
         // If `rtc` has something due it is still working on the last change.
-        if rtc_deadline > now && self.send_waiting()? {
+        if rtc_deadline > now && self.send_waiting(now)? {
             return Ok(());
         }
         if self.video.take_keyframe_request(now) {
@@ -592,11 +619,14 @@ impl<'a> Connection<'a> {
 
     /// Hands one waiting message or frame to `rtc`, if it has room. Messages go
     /// first: they are small, and somebody is waiting for their effect.
-    fn send_waiting(&mut self) -> Result<bool, Finished> {
+    fn send_waiting(&mut self, now: Instant) -> Result<bool, Finished> {
         if !self.connected {
             return Ok(false);
         }
-        Ok(self.send_message() || self.video.send_waiting(&mut self.rtc, &self.shared.video)?)
+        Ok(self.send_message()
+            || self
+                .video
+                .send_waiting(now, &mut self.rtc, &self.shared.video)?)
     }
 
     fn send_message(&mut self) -> bool {

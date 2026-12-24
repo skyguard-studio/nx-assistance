@@ -306,3 +306,64 @@ proptest! {
         }
     }
 }
+
+/// Both the compact and the pretty `Debug` output.
+fn shown(v: &impl Debug) -> String {
+    format!("{v:?} {v:#?}")
+}
+
+#[test]
+fn debug_never_shows_resume_tokens() {
+    let token = || String::from("s3cret-resume");
+    for text in [
+        shown(&ToServer::Resume {
+            resume_token: token(),
+        }),
+        shown(&FromServer::Registered {
+            session_id: "4821".into(),
+            expires_in_s: 600,
+            resume_token: token(),
+        }),
+        shown(&FromServer::Joined {
+            resume_token: token(),
+            ice: vec![],
+        }),
+    ] {
+        assert!(!text.contains("s3cret"), "{text}");
+        assert!(text.contains("***"), "{text}");
+    }
+}
+
+#[test]
+fn debug_never_shows_keys() {
+    let text = shown(&InputEvent::Key {
+        scancode: 4660,
+        extended: true,
+        down: true,
+    });
+    assert!(!text.contains("4660") && !text.contains("1234"), "{text}");
+    assert!(!text.contains("extended"), "{text}");
+    assert!(text.contains("down: true"), "{text}");
+}
+
+#[test]
+fn debug_shows_only_the_length_of_pixels_and_payloads() {
+    let bytes = vec![171; 16];
+    for text in [
+        shown(&ControlMessage::CursorShape {
+            id: 1,
+            w: 2,
+            h: 2,
+            hot_x: 0,
+            hot_y: 0,
+            rgba: bytes.clone(),
+        }),
+        shown(&ToServer::Relay {
+            payload: bytes.clone(),
+        }),
+        shown(&FromServer::Relay { payload: bytes }),
+    ] {
+        assert!(!text.contains("171"), "{text}");
+        assert!(text.contains("16 bytes"), "{text}");
+    }
+}

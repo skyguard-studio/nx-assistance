@@ -31,7 +31,7 @@ pub enum ToServer {
     Leave,
 }
 
-// Written by hand so that the technician token never reaches a log.
+// Written by hand so that tokens never reach a log, nor relayed bytes.
 impl fmt::Debug for ToServer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -49,17 +49,20 @@ impl fmt::Debug for ToServer {
                 .field("token", &"***")
                 .field("session_id", session_id)
                 .finish(),
-            Self::Relay { payload } => f.debug_struct("Relay").field("payload", payload).finish(),
-            Self::Resume { resume_token } => f
+            Self::Relay { payload } => f
+                .debug_struct("Relay")
+                .field("payload", &format_args!("{} bytes", payload.len()))
+                .finish(),
+            Self::Resume { resume_token: _ } => f
                 .debug_struct("Resume")
-                .field("resume_token", resume_token)
+                .field("resume_token", &"***")
                 .finish(),
             Self::Leave => f.write_str("Leave"),
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -87,6 +90,42 @@ pub enum FromServer {
     Error {
         code: ErrorCode,
     },
+}
+
+impl fmt::Debug for FromServer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Registered {
+                session_id,
+                expires_in_s,
+                resume_token: _,
+            } => f
+                .debug_struct("Registered")
+                .field("session_id", session_id)
+                .field("expires_in_s", expires_in_s)
+                .field("resume_token", &"***")
+                .finish(),
+            Self::Joined {
+                resume_token: _,
+                ice,
+            } => f
+                .debug_struct("Joined")
+                .field("resume_token", &"***")
+                .field("ice", ice)
+                .finish(),
+            Self::PeerJoined { technician, ice } => f
+                .debug_struct("PeerJoined")
+                .field("technician", technician)
+                .field("ice", ice)
+                .finish(),
+            Self::Relay { payload } => f
+                .debug_struct("Relay")
+                .field("payload", &format_args!("{} bytes", payload.len()))
+                .finish(),
+            Self::PeerLeft => f.write_str("PeerLeft"),
+            Self::Error { code } => f.debug_struct("Error").field("code", code).finish(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

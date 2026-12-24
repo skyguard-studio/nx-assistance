@@ -1,5 +1,7 @@
 //! Messages sent directly between the two PCs over WebRTC data channels.
 
+use std::fmt;
+
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -8,7 +10,7 @@ use crate::base64_bytes;
 /// Largest cursor width or height; keeps a shape within `MAX_CHANNEL_BYTES`.
 pub const MAX_CURSOR_SIDE: u16 = 48;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -37,7 +39,35 @@ pub enum InputEvent {
     ReleaseAll,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// Written by hand so that which key was pressed never reaches a log.
+impl fmt::Debug for InputEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MouseMove { x, y } => f
+                .debug_struct("MouseMove")
+                .field("x", x)
+                .field("y", y)
+                .finish(),
+            Self::MouseButton { button, down } => f
+                .debug_struct("MouseButton")
+                .field("button", button)
+                .field("down", down)
+                .finish(),
+            Self::Wheel { dx, dy } => f
+                .debug_struct("Wheel")
+                .field("dx", dx)
+                .field("dy", dy)
+                .finish(),
+            Self::Key { down, .. } => f
+                .debug_struct("Key")
+                .field("down", down)
+                .finish_non_exhaustive(),
+            Self::ReleaseAll => f.write_str("ReleaseAll"),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
     rename_all = "camelCase",
@@ -72,6 +102,56 @@ pub enum ControlMessage {
     End {
         reason: EndReason,
     },
+}
+
+// Written by hand so that screen pixels never reach a log.
+impl fmt::Debug for ControlMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cursor {
+                x,
+                y,
+                visible,
+                shape_id,
+            } => f
+                .debug_struct("Cursor")
+                .field("x", x)
+                .field("y", y)
+                .field("visible", visible)
+                .field("shape_id", shape_id)
+                .finish(),
+            Self::CursorShape {
+                id,
+                w,
+                h,
+                hot_x,
+                hot_y,
+                rgba,
+            } => f
+                .debug_struct("CursorShape")
+                .field("id", id)
+                .field("w", w)
+                .field("h", h)
+                .field("hot_x", hot_x)
+                .field("hot_y", hot_y)
+                .field("rgba", &format_args!("{} bytes", rgba.len()))
+                .finish(),
+            Self::ScreenProtected(protected) => {
+                f.debug_tuple("ScreenProtected").field(protected).finish()
+            }
+            Self::Stats {
+                fps,
+                hardware,
+                relayed,
+            } => f
+                .debug_struct("Stats")
+                .field("fps", fps)
+                .field("hardware", hardware)
+                .field("relayed", relayed)
+                .finish(),
+            Self::End { reason } => f.debug_struct("End").field("reason", reason).finish(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

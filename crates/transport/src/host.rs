@@ -22,7 +22,7 @@ use windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
 };
 
-use crate::socket::{Datagram, Sockets};
+use crate::socket::{Arrival, Sockets};
 use crate::video::{VideoQueue, VideoSender, VideoTrack};
 use crate::{Channel, HostEvent, TransportError};
 
@@ -513,7 +513,7 @@ impl<'a> Connection<'a> {
 
         tokio::select! {
             biased;
-            packet = self.sockets.receive() => self.receive(packet.ok_or(Finished)?),
+            arrival = self.sockets.receive() => self.receive(arrival.ok_or(Finished)?),
             () = self.shared.wake.notified() => Ok(()),
             () = tokio::time::sleep_until(deadline.into()) => {
                 Ok(self.rtc.handle_input(Input::Timeout(Instant::now()))?)
@@ -532,11 +532,14 @@ impl<'a> Connection<'a> {
         }
     }
 
-    fn receive(&mut self, packet: Datagram) -> Result<(), Finished> {
+    fn receive(&mut self, arrival: Arrival) -> Result<(), Finished> {
         let now = Instant::now();
         // Anybody can send to these sockets: ignore what makes no sense. Time
         // passes for `rtc` all the same, or a flood of it could stop its timers.
         let ignored = Input::Timeout(now);
+        let Arrival::Packet(packet) = arrival else {
+            return Ok(self.rtc.handle_input(ignored)?);
+        };
         let Ok(contents) = packet.contents.as_slice().try_into() else {
             return Ok(self.rtc.handle_input(ignored)?);
         };
@@ -556,8 +559,10 @@ impl<'a> Connection<'a> {
             self.heard_at = now;
         }
         // A bad packet does not end the connection. If it did any harm, the
-        // next `poll_output` will tell.
-        let _ = self.rtc.handle_input(input);
+        // next `poll_output` will tell. But `rtc` skips its timers after one.
+        if self.rtc.handle_input(input).is_err() {
+            self.rtc.handle_input(ignored)?;
+        }
         Ok(())
     }
 

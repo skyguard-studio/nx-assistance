@@ -23,6 +23,14 @@ const WSAEMSGSIZE: i32 = 10040;
 const WSAENETRESET: i32 = 10052;
 const WSAECONNRESET: i32 = 10054;
 
+pub(crate) enum Arrival {
+    Packet(Datagram),
+    /// Windows reported a problem with one packet instead of delivering it.
+    /// Anybody can cause these without end, so each one is handed over like any
+    /// other packet: whoever receives must be able to do other things between.
+    Discarded,
+}
+
 pub(crate) struct Datagram {
     pub(crate) source: SocketAddr,
     /// The local address that it reached.
@@ -70,10 +78,10 @@ impl Sockets {
         self.direct.send(source, to, contents);
     }
 
-    /// The next packet, or `None` if no socket works any more. No packet is
+    /// The next arrival, or `None` if no socket works any more. No packet is
     /// lost if the future is dropped.
     #[cfg(not(feature = "test-net"))]
-    pub(crate) async fn receive(&mut self) -> Option<Datagram> {
+    pub(crate) async fn receive(&mut self) -> Option<Arrival> {
         poll_fn(|cx| self.direct.poll_receive(cx)).await
     }
 }
@@ -110,7 +118,7 @@ impl Direct {
         }
     }
 
-    fn poll_receive(&mut self, cx: &mut Context<'_>) -> Poll<Option<Datagram>> {
+    fn poll_receive(&mut self, cx: &mut Context<'_>) -> Poll<Option<Arrival>> {
         let mut tried = 0;
         while tried < self.sockets.len() {
             let index = (self.first + tried) % self.sockets.len();
@@ -120,13 +128,16 @@ impl Direct {
                 Poll::Pending => tried += 1,
                 Poll::Ready(Ok(source)) => {
                     self.first = index + 1;
-                    return Poll::Ready(Some(Datagram {
+                    return Poll::Ready(Some(Arrival::Packet(Datagram {
                         source,
                         destination: *destination,
                         contents: buffer.filled().to_vec(),
-                    }));
+                    })));
                 }
-                Poll::Ready(Err(e)) if is_about_one_packet(&e) => {}
+                Poll::Ready(Err(e)) if is_about_one_packet(&e) => {
+                    self.first = index + 1;
+                    return Poll::Ready(Some(Arrival::Discarded));
+                }
                 Poll::Ready(Err(_)) => {
                     self.sockets.remove(index);
                     // The order changed, so look at all of them again.
@@ -213,12 +224,12 @@ impl Sockets {
         self.send_arrived(now);
     }
 
-    pub(crate) async fn receive(&mut self) -> Option<Datagram> {
+    pub(crate) async fn receive(&mut self) -> Option<Arrival> {
         loop {
             let now = std::time::Instant::now();
             self.send_arrived(now);
             if let Some(packet) = self.simulation.downstream.pop_arrived(now) {
-                return Some(packet);
+                return Some(Arrival::Packet(packet));
             }
             let arrivals = [
                 self.simulation.upstream.next_arrival(),
@@ -234,7 +245,9 @@ impl Sockets {
             tokio::select! {
                 biased;
                 packet = poll_fn(|cx| self.direct.poll_receive(cx)) => {
-                    let packet = packet?;
+                    let Arrival::Packet(packet) = packet? else {
+                        return Some(Arrival::Discarded);
+                    };
                     let now = std::time::Instant::now();
                     let bytes = packet.contents.len();
                     self.simulation.downstream.push(now, bytes, packet);
@@ -263,19 +276,22 @@ impl Drop for Sockets {
 
 #[cfg(test)]
 mod tests {
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::time::Duration;
+
     use if_addrs::{IfOperStatus, Ifv4Addr, Ifv6Addr};
 
     use super::*;
 
     fn interface(ip: &str, oper_status: IfOperStatus) -> Interface {
         let addr = match ip.parse().unwrap() {
-            std::net::IpAddr::V4(ip) => IfAddr::V4(Ifv4Addr {
+            IpAddr::V4(ip) => IfAddr::V4(Ifv4Addr {
                 ip,
                 netmask: [255, 255, 255, 0].into(),
                 prefixlen: 24,
                 broadcast: None,
             }),
-            std::net::IpAddr::V6(ip) => IfAddr::V6(Ifv6Addr {
+            IpAddr::V6(ip) => IfAddr::V6(Ifv6Addr {
                 ip,
                 netmask: ip,
                 prefixlen: 64,
@@ -291,6 +307,69 @@ mod tests {
             mac_addr: None,
             adapter_name: String::new(),
         }
+    }
+
+    const LOCALHOST: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+
+    /// Polls once per arrival, as `Pending` would mean that nothing came.
+    async fn next(direct: &mut Direct) -> Arrival {
+        let arrival = poll_fn(|cx| direct.poll_receive(cx));
+        tokio::time::timeout(Duration::from_secs(1), arrival)
+            .await
+            .expect("something arrives")
+            .expect("the socket still works")
+    }
+
+    async fn assert_still_receives(direct: &mut Direct, sender: &UdpSocket) {
+        let to = direct.sockets[0].0;
+        sender.send_to(b"good", to).await.unwrap();
+        let Arrival::Packet(packet) = next(direct).await else {
+            panic!("discarded a good packet");
+        };
+        assert_eq!(packet.contents, b"good");
+    }
+
+    #[tokio::test]
+    async fn packets_that_do_not_fit_are_handed_over_as_discarded() {
+        let mut direct = Direct::open(&[LOCALHOST]).await.unwrap();
+        let sender = UdpSocket::bind(LOCALHOST).await.unwrap();
+        for _ in 0..2 {
+            let to = direct.sockets[0].0;
+            sender.send_to(&[1; LARGEST_PACKET + 1], to).await.unwrap();
+        }
+        for _ in 0..2 {
+            assert!(matches!(next(&mut direct).await, Arrival::Discarded));
+        }
+        assert_still_receives(&mut direct, &sender).await;
+    }
+
+    /// Windows reports on the socket that a packet it sent reached nobody.
+    #[tokio::test]
+    async fn closed_ports_are_handed_over_as_discarded() {
+        let mut direct = Direct::open(&[LOCALHOST]).await.unwrap();
+        let closed = UdpSocket::bind(LOCALHOST).await.unwrap();
+        let nobody = closed.local_addr().unwrap();
+        drop(closed);
+        direct.send(direct.sockets[0].0, nobody, b"hello");
+        assert!(matches!(next(&mut direct).await, Arrival::Discarded));
+        let sender = UdpSocket::bind(LOCALHOST).await.unwrap();
+        assert_still_receives(&mut direct, &sender).await;
+    }
+
+    #[tokio::test]
+    async fn a_busy_socket_does_not_hide_the_others() {
+        let mut direct = Direct::open(&[LOCALHOST, LOCALHOST]).await.unwrap();
+        let sender = UdpSocket::bind(LOCALHOST).await.unwrap();
+        let [busy, quiet] = [0, 1].map(|i| direct.sockets[i].0);
+        for _ in 0..3 {
+            let junk = [1; LARGEST_PACKET + 1];
+            sender.send_to(&junk, busy).await.unwrap();
+        }
+        sender.send_to(b"good", quiet).await.unwrap();
+        // Let all of them arrive, so that both sockets are ready.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let first = [next(&mut direct).await, next(&mut direct).await];
+        assert!(first.iter().any(|a| matches!(a, Arrival::Packet(_))));
     }
 
     #[test]

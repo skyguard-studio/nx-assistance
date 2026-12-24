@@ -160,13 +160,21 @@ async fn wrong_fingerprint_never_connects() {
     host.send_video(frame(0, true, 1_000));
     let mut technician = technician.start(&answer);
 
-    let deadline = tokio::time::Instant::now() + PATIENCE;
+    let start = tokio::time::Instant::now();
+    let deadline = start + PATIENCE;
+    let mut closed_after = None;
     while let Ok(Some(event)) = tokio::time::timeout_at(deadline, host.next_event()).await {
         assert!(
             !matches!(event, HostEvent::Connected { .. } | HostEvent::Data(..)),
             "{event:?}"
         );
+        if event == HostEvent::Disconnected {
+            closed_after = Some(start.elapsed());
+        }
     }
+    println!("closed after {closed_after:?}");
+    let closed_after = closed_after.expect("the connection closes");
+    assert!(closed_after < Duration::from_secs(1), "{closed_after:?}");
     tokio::time::sleep_until(deadline).await;
     while let Ok(seen) = technician.seen.try_recv() {
         assert!(
@@ -437,6 +445,29 @@ async fn unexpected_messages_are_discarded() {
 #[tokio::test]
 async fn a_flood_of_junk_does_not_stop_the_video() {
     let _turn = turn().await;
+    // Windows reports the ones that do not fit in the buffer as errors.
+    for (bytes, threads) in [(40, 2), (3_000, 2), (3_000, 4)] {
+        // It does not look like anything, or it looks like somebody's video.
+        let junk = [vec![0xff; bytes], vec![0x80; bytes]];
+        let decoded = decoded_under_a_flood(&junk, threads, false).await;
+        println!("{decoded} of 120 decoded under {threads} floods of {bytes} bytes");
+        assert!(decoded >= 60, "{decoded} with {threads} of {bytes} bytes");
+    }
+}
+
+/// The address of the technician can be forged, but not its encryption.
+#[tokio::test]
+async fn a_flood_of_forged_packets_does_not_stop_the_video() {
+    let _turn = turn().await;
+    // Their first bytes say DTLS, RTP and RTCP.
+    let junk = [vec![22; 40], vec![0x80; 40], vec![0x80, 200, 0, 9]];
+    let decoded = decoded_under_a_flood(&junk, junk.len(), true).await;
+    println!("{decoded} of 120 decoded under forged floods");
+    assert!(decoded >= 60, "{decoded}");
+}
+
+/// How many of 120 frames arrive in 2 s.
+async fn decoded_under_a_flood(junk: &[Vec<u8>], threads: usize, forged: bool) -> u32 {
     let (technician, offer) = Technician::new().await;
     let (mut host, answer) = HostPeer::accept_with(&offer, &[], LOOPBACK).await.unwrap();
     let port = port_of(&answer);
@@ -445,16 +476,22 @@ async fn a_flood_of_junk_does_not_stop_the_video() {
     while !matches!(technician.next().await, Seen::Connected) {}
 
     let flooding = Arc::new(AtomicBool::new(true));
-    // One does not look like anything, and the other like video of somebody.
-    let floods = [0xff, 0x80].map(|first| {
-        let flooding = flooding.clone();
-        thread::spawn(move || {
-            let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-            while flooding.load(Ordering::Relaxed) {
-                let _ = socket.send_to(&[first; 40], ("127.0.0.1", port));
-            }
+    let floods: Vec<_> = (0..threads)
+        .map(|n| {
+            let flooding = flooding.clone();
+            let junk = junk[n % junk.len()].clone();
+            let socket = if forged {
+                technician.same_address.try_clone().unwrap()
+            } else {
+                UdpSocket::bind("127.0.0.1:0").unwrap()
+            };
+            thread::spawn(move || {
+                while flooding.load(Ordering::Relaxed) {
+                    let _ = socket.send_to(&junk, ("127.0.0.1", port));
+                }
+            })
         })
-    });
+        .collect();
     stream(&mut host, 8_000, Duration::from_secs(2)).await;
     flooding.store(false, Ordering::Relaxed);
     for flood in floods {
@@ -464,8 +501,7 @@ async fn a_flood_of_junk_does_not_stop_the_video() {
     while let Ok(seen) = technician.seen.try_recv() {
         decoded += u32::from(matches!(seen, Seen::Frame(f) if f.decodable));
     }
-    println!("{decoded} of 120 decoded under the flood");
-    assert!(decoded >= 60, "{decoded}");
+    decoded
 }
 
 #[tokio::test]

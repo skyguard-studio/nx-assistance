@@ -32,12 +32,15 @@ pub struct Technician {
     rtc: Rtc,
     pending: SdpPendingOffer,
     socket: UdpSocket,
+    same_address: std::net::UdpSocket,
 }
 
 /// A technician at work in its own task, which ends when this is dropped.
 pub struct Connected {
     pub seen: mpsc::UnboundedReceiver<Seen>,
     orders: mpsc::UnboundedSender<(String, Vec<u8>)>,
+    /// Sends from the same address, as anybody can pretend to do.
+    pub same_address: std::net::UdpSocket,
 }
 
 fn base_config() -> RtcConfig {
@@ -59,7 +62,10 @@ impl Technician {
     }
 
     async fn with(config: RtcConfig, extra: &[&str]) -> (Self, String) {
-        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let same_address = socket.try_clone().unwrap();
+        let socket = UdpSocket::from_std(socket).unwrap();
         let mut rtc = config.build(Instant::now());
         let address = socket.local_addr().unwrap();
         rtc.add_local_candidate(Candidate::host(address, "udp").unwrap());
@@ -80,6 +86,7 @@ impl Technician {
             rtc,
             pending,
             socket,
+            same_address,
         };
         (technician, offer.to_sdp_string())
     }
@@ -93,7 +100,11 @@ impl Technician {
         let (seen_tx, seen) = mpsc::unbounded_channel();
         let (orders, orders_rx) = mpsc::unbounded_channel();
         tokio::spawn(run(self.rtc, self.socket, seen_tx, orders_rx));
-        Connected { seen, orders }
+        Connected {
+            seen,
+            orders,
+            same_address: self.same_address,
+        }
     }
 }
 

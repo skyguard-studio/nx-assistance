@@ -25,6 +25,14 @@ const PATIENCE: Duration = Duration::from_secs(1);
 const POLL: Duration = Duration::from_micros(200);
 const KEYFRAME_INTERVAL: Duration = Duration::from_secs(10);
 
+/// How far the time of an output may be from that of its image, in units of
+/// 100 ns. Video clocks run at 90 kHz: rounding to one of their ticks moves it
+/// by less than 111.1 units, and rounding back by less than one more.
+const TIME_ROUNDING: i64 = 112;
+/// Least time between two images, so that the output of one never seems to be
+/// that of the other. It is 22.5 us.
+const TIME_SPACING: i64 = 2 * TIME_ROUNDING + 1;
+
 const NAL_IDR: u8 = 5;
 const NAL_SPS: u8 = 7;
 const NAL_PPS: u8 = 8;
@@ -71,8 +79,7 @@ pub struct Encoder {
     /// waits for the next keyframe.
     current_bitrate: u32,
     replace_at_keyframe: bool,
-    first_captured_at: Option<Instant>,
-    last_time: i64,
+    clock: SampleClock,
     last_keyframe: Option<Instant>,
     keyframe_wanted: bool,
     /// The last SPS and PPS seen.
@@ -114,8 +121,7 @@ impl Encoder {
             cfg,
             current_bitrate: cfg.bitrate_bps,
             replace_at_keyframe: false,
-            first_captured_at: None,
-            last_time: -1,
+            clock: SampleClock::default(),
             last_keyframe: None,
             keyframe_wanted: true,
             parameter_sets: None,
@@ -197,7 +203,7 @@ impl Encoder {
 
     fn run(&mut self, frame: &Frame) -> Result<Option<EncodedFrame>, MediaError> {
         let deadline = Instant::now() + PATIENCE;
-        let time = self.sample_time(frame.captured_at);
+        let time = self.clock.next(frame.captured_at);
         if self.keyframe_wanted {
             if self.replace_at_keyframe {
                 (self.mft, self.input) = open_software(&self.device, &self.cfg)?;
@@ -233,7 +239,7 @@ impl Encoder {
             }
         };
         // SAFETY: no pointers involved.
-        if unsafe { output.GetSampleTime() }? != time {
+        if !same_image(time, unsafe { output.GetSampleTime() }?) {
             return Err(MediaError::BadEncoderOutput);
         }
         let (annex_b, keyframe) =
@@ -250,14 +256,29 @@ impl Encoder {
             captured_at: frame.captured_at,
         }))
     }
+}
 
-    /// In units of 100 ns, and always increasing.
-    fn sample_time(&mut self, captured_at: Instant) -> i64 {
+/// Gives every image the time that tells its output apart, in units of 100 ns.
+#[derive(Default)]
+struct SampleClock {
+    first_captured_at: Option<Instant>,
+    last: Option<i64>,
+}
+
+impl SampleClock {
+    fn next(&mut self, captured_at: Instant) -> i64 {
         let first = *self.first_captured_at.get_or_insert(captured_at);
         let elapsed = captured_at.saturating_duration_since(first).as_nanos() / 100;
-        self.last_time = (elapsed as i64).max(self.last_time + 1);
-        self.last_time
+        let earliest = self.last.map_or(0, |last| last + TIME_SPACING);
+        let time = (elapsed as i64).max(earliest);
+        self.last = Some(time);
+        time
     }
+}
+
+/// Whether an output with the time `got` belongs to the image sent with `sent`.
+fn same_image(sent: i64, got: i64) -> bool {
+    sent.abs_diff(got) <= TIME_ROUNDING as u64
 }
 
 /// Keeps COM and Media Foundation running. Windows counts the uses of both.
@@ -807,6 +828,46 @@ mod tests {
         let encoded = [DELIMITER, DELTA, FILLER].concat();
         let result = finish(&encoded, &mut None, no_header);
         assert_eq!(result, Ok(([DELIMITER, DELTA].concat(), false)));
+    }
+
+    /// Times of images captured at these microseconds.
+    fn sample_times(captured_at: &[u64]) -> Vec<i64> {
+        let start = Instant::now();
+        let mut clock = SampleClock::default();
+        let at = |us: &u64| start + Duration::from_micros(*us);
+        captured_at.iter().map(|us| clock.next(at(us))).collect()
+    }
+
+    #[test]
+    fn images_keep_their_real_times() {
+        let times = sample_times(&[0, 16_667, 33_333, 5_000_000]);
+        assert_eq!(times, [0, 166_670, 333_330, 50_000_000]);
+    }
+
+    #[test]
+    fn rounded_times_are_matched_to_their_image_and_no_other() {
+        // As far apart as at 60 Hz, together, 1 us apart, and going back.
+        let mut captured_at: Vec<u64> = (0..500).map(|i| i * 16_667).collect();
+        captured_at.extend([8_400_000; 500]);
+        captured_at.extend((0..500).map(|i| 8_500_000 + i));
+        captured_at.extend([8_000_000, 8_000_001]);
+        let times = sample_times(&captured_at);
+        // Down, to the nearest and up, both on the way in and on the way out.
+        let roundings: [fn(f64) -> f64; 3] = [f64::floor, f64::round, f64::ceil];
+        for (i, &sent) in times.iter().enumerate() {
+            for into in roundings {
+                for back in roundings {
+                    let ticks = into(sent as f64 * 90_000.0 / 1e7);
+                    let got = back(ticks * 1e7 / 90_000.0) as i64;
+                    assert!(same_image(sent, got), "{sent} came back as {got}");
+                    for other in [i.checked_sub(1), Some(i + 1)].into_iter().flatten() {
+                        if let Some(&other) = times.get(other) {
+                            assert!(!same_image(other, got), "{got} is not {other}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

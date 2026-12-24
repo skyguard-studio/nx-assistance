@@ -354,6 +354,24 @@ fn no_frame_is_held_back() {
 
 #[test]
 #[ignore = "hardware"]
+fn images_captured_at_the_same_time_are_all_encoded() {
+    let (_turn, gpu) = primary_gpu();
+    let pictures = PICTURES.map(|p| picture(&gpu, HD, p));
+    let together = Instant::now();
+    for kind in KINDS {
+        let mut encoder = encoder(&gpu, HD, kind);
+        let decoder = Decoder::new(HD);
+        for i in 0..20 {
+            let frame = at(&pictures[i % 4], together);
+            let encoded = encoder.encode(&frame, false).unwrap().unwrap();
+            assert_eq!(encoded.captured_at, together);
+            assert_picture(decoder.decode(&encoded), PICTURES[i % 4]);
+        }
+    }
+}
+
+#[test]
+#[ignore = "hardware"]
 fn forced_keyframe_is_immediate() {
     let (_turn, gpu) = primary_gpu();
     let pictures = PICTURES.map(|p| picture(&gpu, HD, p));
@@ -569,10 +587,16 @@ fn latency(kind: EncoderKind) -> [Duration; 2] {
     result
 }
 
+/// The limit is for a release build. Run it alone:
+/// `cargo test --release -p nx-media --test encode hardware_encode -- --ignored --nocapture`
 #[test]
 #[ignore = "hardware"]
 fn hardware_encode_p95_under_12_ms() {
     let [_, p95] = latency(EncoderKind::Hardware);
+    if cfg!(debug_assertions) {
+        eprintln!("the 12 ms limit is not asserted in debug: use --release");
+        return;
+    }
     assert!(p95 < Duration::from_millis(12), "{p95:?}");
 }
 

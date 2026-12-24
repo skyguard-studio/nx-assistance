@@ -139,8 +139,9 @@ impl Encoder {
 
     /// Encodes an image from `Converter`, on the same `Gpu` as this encoder.
     ///
-    /// `None` means that the encoder skipped it to keep to the bitrate. After
-    /// any error but `WrongFrame`, build a new `Encoder`.
+    /// `None` means that the software encoder skipped it to keep to the bitrate;
+    /// from a hardware one, a skipped image is `EncoderStalled`. After any error
+    /// but `WrongFrame`, build a new `Encoder`.
     pub fn encode(
         &mut self,
         nv12: &Frame,
@@ -229,6 +230,10 @@ impl Encoder {
         }
         let output = loop {
             if let Input::Video(events) = &mut self.input {
+                // If the encoder drops the image, this ends in `EncoderStalled`
+                // and the encoder is not used again. A request for more input
+                // does not mean a drop: encoders may ask at any time, also
+                // before giving this output, which would then be left behind.
                 events.wait(METransformHaveOutput, deadline)?;
             }
             match self.mft.output()? {

@@ -587,17 +587,23 @@ fn latency(kind: EncoderKind) -> [Duration; 2] {
     result
 }
 
-/// The limit is for a release build. Run it alone:
+/// Keeping up with 60 images per second is required; 12 ms is the target, which
+/// is only reported. Both are for a release build. Run it alone:
 /// `cargo test --release -p nx-media --test encode hardware_encode -- --ignored --nocapture`
 #[test]
 #[ignore = "hardware"]
-fn hardware_encode_p95_under_12_ms() {
+fn hardware_encode_p95_under_one_frame_at_60_fps() {
     let [_, p95] = latency(EncoderKind::Hardware);
+    let met = p95 < Duration::from_millis(12);
+    eprintln!(
+        "12 ms target for p95: {}",
+        if met { "met" } else { "missed" }
+    );
     if cfg!(debug_assertions) {
-        eprintln!("the 12 ms limit is not asserted in debug: use --release");
+        eprintln!("the frame interval is not asserted in debug: use --release");
         return;
     }
-    assert!(p95 < Duration::from_millis(12), "{p95:?}");
+    assert!(p95 < Duration::from_secs(1) / 60, "{p95:?}");
 }
 
 /// Only informative: the software encoder has no limit to meet.

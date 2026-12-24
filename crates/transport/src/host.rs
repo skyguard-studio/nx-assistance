@@ -2,18 +2,18 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use nx_media::{EncodedFrame, LatestSlot};
+use nx_media::EncodedFrame;
 use nx_protocol::{IceServer, MAX_CHANNEL_BYTES};
 use str0m::bwe::{Bitrate, BweKind};
 use str0m::change::SdpOffer;
 use str0m::channel::{ChannelData, ChannelId};
 use str0m::format::{Codec, PayloadParams};
-use str0m::media::{Direction, MediaTime, Mid, Pt};
+use str0m::media::Direction;
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcError};
 use tokio::sync::{Notify, oneshot};
@@ -23,6 +23,7 @@ use windows::Win32::System::Threading::{
 };
 
 use crate::socket::{Datagram, Sockets};
+use crate::video::{VideoQueue, VideoTrack};
 use crate::{Channel, HostEvent, TransportError};
 
 /// Where the estimate starts, until the first measurements.
@@ -30,19 +31,11 @@ const INITIAL_BITRATE: Bitrate = Bitrate::mbps(4);
 /// Capacity worth looking for: 20 Mbps of video, which should not take up more
 /// than 85 % of what there is.
 const DESIRED_BITRATE: Bitrate = Bitrate::mbps(24);
-/// Share of the estimate that video may take when there is too much of it. The
-/// rest lets the queues of the network empty, which are full after any excess.
-const VIDEO_SHARE: f64 = 0.85;
-/// How far ahead of that share a frame may go, since their sizes vary.
-const VIDEO_SLACK: Duration = Duration::from_millis(40);
 /// Time for the technician to receive the answer and connect.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longest silence of a connected technician. Both sides check the path every
 /// 3 s at most, and ICE by itself would take over 15 s to notice.
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(5);
-/// Least time between two requests for a keyframe, as they are expensive and
-/// the technician can cause them.
-const KEYFRAME_REQUEST_SPACING: Duration = Duration::from_millis(100);
 /// Messages that may wait in each direction: on each channel towards the
 /// technician, and in all from it. 4 MiB of the largest ones.
 const MAX_WAITING_MESSAGES: usize = 256;
@@ -110,8 +103,7 @@ impl HostPeer {
     /// discarded until a keyframe, asked for with `KeyframeRequested`. Frames
     /// must come from a single thread, in order.
     pub fn send_video(&self, f: EncodedFrame) {
-        let number = self.shared.next_frame.fetch_add(1, Ordering::Relaxed);
-        self.shared.video.put((number, f));
+        self.shared.video.put(f);
         self.shared.wake.notify_one();
     }
 
@@ -159,9 +151,7 @@ impl Drop for HostPeer {
 /// move values in and out.
 #[derive(Default)]
 struct Shared {
-    /// The only frame that may wait, with its number.
-    video: LatestSlot<(u64, EncodedFrame)>,
-    next_frame: AtomicU64,
+    video: VideoQueue,
     outbox: Mutex<Outbox>,
     events: Mutex<Events>,
     event_added: Notify,
@@ -251,85 +241,6 @@ impl Events {
         }
         self.queue.push_back(event);
         Ok(())
-    }
-}
-
-/// Keeps video within its share of the estimated capacity.
-///
-/// `str0m` sends at the estimate or a little faster, so when the encoder makes
-/// more than that the network's queues would stay as full as they got.
-struct VideoBudget {
-    /// In bits per second.
-    rate: f64,
-    /// When all that was sent fits in the share.
-    paid_at: Option<Instant>,
-}
-
-impl VideoBudget {
-    fn new(estimate: Bitrate) -> Self {
-        Self {
-            rate: Self::share_of(estimate),
-            paid_at: None,
-        }
-    }
-
-    fn share_of(estimate: Bitrate) -> f64 {
-        // Never zero, or nothing would be sent again.
-        estimate.as_f64().max(10_000.0) * VIDEO_SHARE
-    }
-
-    fn set_estimate(&mut self, now: Instant, estimate: Bitrate) {
-        let rate = Self::share_of(estimate);
-        // What is still owed takes more or less time from now on.
-        if let Some(owed) = self.paid_at.and_then(|at| at.checked_duration_since(now)) {
-            self.paid_at = Some(now + owed.mul_f64(self.rate / rate));
-        }
-        self.rate = rate;
-    }
-
-    /// When the next frame may go. It is in the past if it already can.
-    fn open_at(&self) -> Option<Instant> {
-        self.paid_at.map(|at| at - VIDEO_SLACK)
-    }
-
-    fn spend(&mut self, now: Instant, bytes: usize) {
-        let time = Duration::from_secs_f64(bytes as f64 * 8.0 / self.rate);
-        self.paid_at = Some(self.paid_at.map_or(now, |at| at.max(now)) + time);
-    }
-}
-
-/// Decides which frames the technician could decode, and when to ask for a
-/// keyframe.
-#[derive(Default)]
-struct VideoGate {
-    last_sent: Option<u64>,
-    keyframe_wanted: bool,
-    last_request: Option<Instant>,
-}
-
-impl VideoGate {
-    fn admit(&mut self, number: u64, keyframe: bool) -> bool {
-        if keyframe {
-            self.keyframe_wanted = false;
-        } else if self.last_sent.is_none_or(|last| number != last + 1) {
-            self.keyframe_wanted = true;
-            return false;
-        }
-        self.last_sent = Some(number);
-        true
-    }
-
-    /// When to ask for a keyframe, if one is needed.
-    fn request_at(&self, now: Instant) -> Option<Instant> {
-        self.keyframe_wanted.then(|| {
-            self.last_request
-                .map_or(now, |last| last + KEYFRAME_REQUEST_SPACING)
-        })
-    }
-
-    fn requested(&mut self, now: Instant) {
-        self.keyframe_wanted = false;
-        self.last_request = Some(now);
     }
 }
 
@@ -469,14 +380,8 @@ struct Connection<'a> {
     shared: &'a Shared,
     rtc: Rtc,
     sockets: Sockets,
-    mid: Mid,
-    pt: Pt,
+    video: VideoTrack,
     channels: [Option<ChannelId>; Channel::ALL.len()],
-    gate: VideoGate,
-    budget: VideoBudget,
-    /// Time zero of the video clock.
-    started_at: Instant,
-    last_media_time: u64,
     connected: bool,
     /// The last sign of life, or the start.
     heard_at: Instant,
@@ -527,13 +432,8 @@ impl<'a> Connection<'a> {
             shared,
             rtc,
             sockets,
-            mid,
-            pt,
+            video: VideoTrack::new(now, mid, pt, INITIAL_BITRATE),
             channels: [None; Channel::ALL.len()],
-            gate: VideoGate::default(),
-            budget: VideoBudget::new(INITIAL_BITRATE),
-            started_at: now,
-            last_media_time: 0,
             connected: false,
             heard_at: now,
         };
@@ -566,8 +466,7 @@ impl<'a> Connection<'a> {
         if rtc_deadline > now && self.send_waiting()? {
             return Ok(());
         }
-        if self.gate.request_at(now).is_some_and(|at| at <= now) {
-            self.gate.requested(now);
+        if self.video.take_keyframe_request(now) {
             self.emit(HostEvent::KeyframeRequested)?;
         }
         let patience = if self.connected {
@@ -579,10 +478,10 @@ impl<'a> Connection<'a> {
         if now >= give_up_at {
             return Err(Finished);
         }
-        let video_at = self.budget.open_at().filter(|at| *at > now);
-        let deadline = [Some(give_up_at), self.gate.request_at(now), video_at]
-            .into_iter()
-            .flatten()
+        let deadline = self
+            .video
+            .deadlines(now)
+            .chain([give_up_at])
             .fold(rtc_deadline, Instant::min);
 
         tokio::select! {
@@ -648,12 +547,12 @@ impl<'a> Connection<'a> {
                 Err(Finished)
             }
             Event::EgressBitrateEstimate(BweKind::Twcc { estimate, .. }) => {
-                self.budget.set_estimate(Instant::now(), estimate);
+                self.video.set_estimate(Instant::now(), estimate);
                 let bps = u32::try_from(estimate.as_u64()).unwrap_or(u32::MAX);
                 self.emit(HostEvent::Bandwidth(bps))
             }
             Event::KeyframeRequest(_) => {
-                self.gate.keyframe_wanted = true;
+                self.video.want_keyframe();
                 Ok(())
             }
             Event::ChannelOpen(id, label) => {
@@ -697,7 +596,7 @@ impl<'a> Connection<'a> {
         if !self.connected {
             return Ok(false);
         }
-        Ok(self.send_message() || self.send_frame()?)
+        Ok(self.send_message() || self.video.send_waiting(&mut self.rtc, &self.shared.video)?)
     }
 
     fn send_message(&mut self) -> bool {
@@ -728,52 +627,11 @@ impl<'a> Connection<'a> {
         }
         false
     }
-
-    fn send_frame(&mut self) -> Result<bool, Finished> {
-        let now = Instant::now();
-        if self.budget.open_at().is_some_and(|at| at > now) {
-            return Ok(false);
-        }
-        // `rtc` sends at the estimated rate, and what does not fit waits inside
-        // it, where it cannot be replaced by something newer. So a frame goes
-        // in only when all of the previous one is out.
-        let mut api = self.rtc.direct_api();
-        let queue = api.stream_tx_by_mid(self.mid, None);
-        let busy = queue
-            .and_then(|stream| stream.queue_info())
-            .is_some_and(|info| info.first_unsent().is_some());
-        if busy {
-            return Ok(false);
-        }
-        let Some((number, frame)) = self.shared.video.take(Duration::ZERO) else {
-            return Ok(false);
-        };
-        if !self.gate.admit(number, frame.keyframe) {
-            return Ok(false);
-        }
-        let media_time = self.media_time(frame.captured_at);
-        let Some(writer) = self.rtc.writer(self.mid) else {
-            return Ok(false);
-        };
-        self.budget.spend(now, frame.annex_b.len());
-        writer.write(self.pt, frame.captured_at, media_time, frame.annex_b)?;
-        Ok(true)
-    }
-
-    /// Different for each frame, since that is what tells them apart.
-    fn media_time(&mut self, captured_at: Instant) -> MediaTime {
-        let elapsed = captured_at.saturating_duration_since(self.started_at);
-        let ticks = (elapsed.as_micros() * 9 / 100) as u64;
-        self.last_media_time = ticks.max(self.last_media_time + 1);
-        MediaTime::from_90khz(self.last_media_time)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const MS: Duration = Duration::from_millis(1);
 
     fn data(channel: Channel, byte: u8) -> HostEvent {
         HostEvent::Data(channel, vec![byte])
@@ -833,60 +691,5 @@ mod tests {
             Err(TransportError::ChannelClosed)
         );
         assert_eq!(push(&mut outbox, Channel::Control), Ok(()));
-    }
-
-    #[test]
-    fn gate_holds_back_until_a_keyframe() {
-        let mut gate = VideoGate::default();
-        let now = Instant::now();
-        assert!(!gate.admit(0, false));
-        assert_eq!(gate.request_at(now), Some(now));
-        assert!(gate.admit(1, true));
-        assert_eq!(gate.request_at(now), None);
-        assert!(gate.admit(2, false));
-        // 3 was replaced while it waited.
-        assert!(!gate.admit(4, false));
-        assert!(!gate.admit(5, false));
-        assert!(gate.admit(6, true));
-        assert!(gate.admit(7, false));
-    }
-
-    #[test]
-    fn gate_insists_but_not_too_often() {
-        let mut gate = VideoGate::default();
-        let now = Instant::now();
-        gate.admit(0, false);
-        gate.requested(now);
-        assert_eq!(gate.request_at(now), None);
-        // The keyframe did not come.
-        gate.admit(1, false);
-        assert_eq!(gate.request_at(now), Some(now + KEYFRAME_REQUEST_SPACING));
-    }
-
-    #[test]
-    fn budget_leaves_room_for_the_network_to_recover() {
-        let mut budget = VideoBudget::new(Bitrate::mbps(1));
-        let start = Instant::now();
-        assert_eq!(budget.open_at(), None);
-        // 100 ms at 85 % of 1 Mbps.
-        budget.spend(start, 10_625);
-        assert_eq!(budget.open_at(), Some(start + 100 * MS - VIDEO_SLACK));
-        budget.spend(start + 60 * MS, 10_625);
-        assert_eq!(budget.open_at(), Some(start + 200 * MS - VIDEO_SLACK));
-        // Time without video is not saved up.
-        budget.spend(start + 1000 * MS, 10_625);
-        assert_eq!(budget.open_at(), Some(start + 1100 * MS - VIDEO_SLACK));
-    }
-
-    #[test]
-    fn budget_follows_the_estimate() {
-        let mut budget = VideoBudget::new(Bitrate::mbps(1));
-        let start = Instant::now();
-        // 1 s at 85 % of 1 Mbps, which is a tenth of that at 10 Mbps.
-        budget.spend(start, 106_250);
-        budget.set_estimate(start, Bitrate::mbps(10));
-        let open_at = budget.open_at().unwrap();
-        assert!(open_at <= start + 101 * MS - VIDEO_SLACK);
-        assert!(open_at >= start + 99 * MS - VIDEO_SLACK);
     }
 }

@@ -11,6 +11,7 @@ mod host;
 #[cfg(feature = "test-net")]
 mod impair;
 mod socket;
+mod video;
 
 use std::fmt;
 

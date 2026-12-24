@@ -314,7 +314,10 @@ fn cursor_matches_the_system_pointer() {
         );
         return;
     }
-    panic!("the mouse never held still");
+    panic!(
+        "NOT CHECKED, THE MOUSE WAS IN USE: it did not stay still for 200 ms in 20 s. \
+         This is not a wrong position; leave the mouse alone and run the test again."
+    );
 }
 
 #[test]

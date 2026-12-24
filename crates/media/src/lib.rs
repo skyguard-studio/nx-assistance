@@ -4,6 +4,7 @@
 
 mod capture;
 mod convert;
+mod cursor;
 mod gpu;
 mod slot;
 

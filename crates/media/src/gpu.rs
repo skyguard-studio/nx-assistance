@@ -23,7 +23,7 @@ use crate::MediaError;
 pub struct Gpu {
     pub(crate) device: ID3D11Device,
     pub(crate) context: ID3D11DeviceContext,
-    adapter: LUID,
+    pub(crate) adapter: LUID,
 }
 
 impl Gpu {

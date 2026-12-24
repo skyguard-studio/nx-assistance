@@ -1,0 +1,26 @@
+[package]
+name = "nx-transport"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+# Simulated network for tests and measurements. Never enable it in a product.
+test-net = ["dep:fastrand"]
+
+[dependencies]
+fastrand = { version = "2", optional = true }
+if-addrs = "0.16"
+nx-media = { path = "../media" }
+nx-protocol = { path = "../protocol" }
+str0m = { version = "0.26", default-features = false, features = ["pii", "wincrypto"] }
+tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Media",
+    "Win32_System_Threading",
+] }
+
+[[test]]
+name = "host"
+required-features = ["test-net"]

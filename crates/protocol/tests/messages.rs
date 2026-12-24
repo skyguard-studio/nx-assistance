@@ -1,0 +1,308 @@
+use std::fmt::Debug;
+
+use nx_protocol::*;
+use proptest::collection::vec;
+use proptest::prelude::*;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+fn cursor_shape(w: u16, h: u16) -> ControlMessage {
+    ControlMessage::CursorShape {
+        id: u32::MAX,
+        w,
+        h,
+        hot_x: u16::MAX,
+        hot_y: u16::MAX,
+        rgba: vec![0xff; usize::from(w) * usize::from(h) * 4],
+    }
+}
+
+fn ice() -> IceServer {
+    IceServer {
+        urls: vec!["turn:relay.example:3478?transport=udp".into()],
+        username: "user".into(),
+        credential: "s3cret-credential".into(),
+    }
+}
+
+fn check_signal<T: Serialize + DeserializeOwned + PartialEq + Debug>(values: &[T]) {
+    for v in values {
+        assert_eq!(&decode_signal::<T>(&encode(v)).unwrap(), v);
+    }
+}
+
+fn check_channel<T: Serialize + DeserializeOwned + PartialEq + Debug>(values: &[T]) {
+    for v in values {
+        assert_eq!(&decode_channel::<T>(&encode(v)).unwrap(), v);
+    }
+}
+
+fn json(v: &impl Serialize) -> serde_json::Value {
+    serde_json::from_slice(&encode(v)).unwrap()
+}
+
+#[test]
+fn round_trips_every_variant() {
+    check_signal(&[
+        ToServer::HostRegister {
+            version: PROTOCOL_VERSION,
+        },
+        ToServer::TechJoin {
+            version: PROTOCOL_VERSION,
+            token: "t".into(),
+            session_id: "4821".into(),
+        },
+        ToServer::Relay {
+            payload: vec![0, 1, 254, 255],
+        },
+        ToServer::Resume {
+            resume_token: "r".into(),
+        },
+        ToServer::Leave,
+    ]);
+    check_signal(&[
+        FromServer::Registered {
+            session_id: "4821".into(),
+            expires_in_s: 600,
+            resume_token: "r".into(),
+        },
+        FromServer::Joined {
+            resume_token: "r".into(),
+            ice: vec![ice()],
+        },
+        FromServer::PeerJoined {
+            technician: "Ana Núñez".into(),
+            ice: vec![],
+        },
+        FromServer::Relay { payload: vec![] },
+        FromServer::PeerLeft,
+    ]);
+    check_signal(
+        &[
+            ErrorCode::BadCode,
+            ErrorCode::Expired,
+            ErrorCode::Busy,
+            ErrorCode::RateLimited,
+            ErrorCode::Unauthorized,
+            ErrorCode::Version,
+            ErrorCode::Malformed,
+        ]
+        .map(|code| FromServer::Error { code }),
+    );
+    check_signal(&[ice()]);
+    check_channel(&[
+        InputEvent::MouseMove { x: 0, y: u16::MAX },
+        InputEvent::MouseButton {
+            button: 4,
+            down: true,
+        },
+        InputEvent::Wheel {
+            dx: i16::MIN,
+            dy: i16::MAX,
+        },
+        InputEvent::Key {
+            scancode: 0x1c,
+            extended: true,
+            down: false,
+        },
+        InputEvent::ReleaseAll,
+    ]);
+    check_channel(&[
+        ControlMessage::Cursor {
+            x: 1,
+            y: 2,
+            visible: false,
+            shape_id: 3,
+        },
+        cursor_shape(32, 16),
+        ControlMessage::ScreenProtected(true),
+        ControlMessage::ScreenProtected(false),
+        ControlMessage::Stats {
+            fps: 60,
+            hardware: true,
+            relayed: false,
+        },
+    ]);
+    check_channel(
+        &[
+            EndReason::ClientFinished,
+            EndReason::TechnicianFinished,
+            EndReason::Rejected,
+            EndReason::ConnectionLost,
+            EndReason::Security,
+        ]
+        .map(|reason| ControlMessage::End { reason }),
+    );
+}
+
+#[test]
+fn wire_format_is_tagged_camel_case_with_base64() {
+    assert_eq!(
+        json(&ToServer::TechJoin {
+            version: 1,
+            token: "t".into(),
+            session_id: "4821".into(),
+        }),
+        serde_json::json!({"type": "techJoin", "version": 1, "token": "t", "sessionId": "4821"})
+    );
+    assert_eq!(
+        json(&FromServer::Relay {
+            payload: b"hola".to_vec()
+        }),
+        serde_json::json!({"type": "relay", "payload": "aG9sYQ=="})
+    );
+    assert_eq!(
+        json(&ControlMessage::ScreenProtected(true)),
+        serde_json::json!({"type": "screenProtected", "protected": true})
+    );
+    assert_eq!(
+        json(&ControlMessage::End {
+            reason: EndReason::ConnectionLost
+        }),
+        serde_json::json!({"type": "end", "reason": "connectionLost"})
+    );
+    assert_eq!(
+        json(&cursor_shape(1, 1)),
+        serde_json::json!({
+            "type": "cursorShape", "id": u32::MAX, "w": 1, "h": 1,
+            "hotX": u16::MAX, "hotY": u16::MAX, "rgba": "/////w=="
+        })
+    );
+}
+
+#[test]
+fn rejects_oversized() {
+    assert!(matches!(
+        decode_channel::<InputEvent>(&vec![b' '; MAX_CHANNEL_BYTES + 1]),
+        Err(DecodeError::TooLarge)
+    ));
+    assert!(matches!(
+        decode_signal::<ToServer>(&vec![b' '; MAX_SIGNAL_BYTES + 1]),
+        Err(DecodeError::TooLarge)
+    ));
+}
+
+#[test]
+fn accepts_messages_of_exactly_the_limit() {
+    let mut b = encode(&ToServer::Leave);
+    b.resize(MAX_CHANNEL_BYTES, b' ');
+    assert_eq!(decode_channel::<ToServer>(&b), Ok(ToServer::Leave));
+    b.resize(MAX_SIGNAL_BYTES, b' ');
+    assert_eq!(decode_signal::<ToServer>(&b), Ok(ToServer::Leave));
+}
+
+#[test]
+fn largest_cursor_fits() {
+    let b = encode(&cursor_shape(48, 48));
+    assert!(b.len() <= MAX_CHANNEL_BYTES);
+    assert_eq!(decode_channel(&b), Ok(cursor_shape(48, 48)));
+}
+
+#[test]
+fn rejects_invalid_cursor_shapes() {
+    let short_by_one = ControlMessage::CursorShape {
+        id: 1,
+        w: 2,
+        h: 2,
+        hot_x: 0,
+        hot_y: 0,
+        rgba: vec![0; 15],
+    };
+    let long_by_one = ControlMessage::CursorShape {
+        id: 1,
+        w: 2,
+        h: 2,
+        hot_x: 0,
+        hot_y: 0,
+        rgba: vec![0; 17],
+    };
+    for bad in [
+        cursor_shape(49, 1),
+        cursor_shape(1, 49),
+        short_by_one,
+        long_by_one,
+    ] {
+        assert_eq!(
+            decode_channel::<ControlMessage>(&encode(&bad)),
+            Err(DecodeError::Malformed),
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn rejects_malformed_messages() {
+    for bad in [
+        &b""[..],
+        b"{",
+        b"null",
+        br#"{"type":"unknown"}"#,
+        br#"{"type":"relay","payload":"not base64!"}"#,
+        br#"{"type":"relay","payload":[1,2]}"#,
+    ] {
+        assert_eq!(decode_signal::<ToServer>(bad), Err(DecodeError::Malformed));
+    }
+}
+
+#[test]
+fn deeply_nested_input_is_an_error() {
+    let depth = MAX_CHANNEL_BYTES / 2;
+    let b = format!(
+        r#"{{"type":"releaseAll","x":{}{}}}"#,
+        "[".repeat(depth - 32),
+        "]".repeat(depth - 32)
+    );
+    assert_eq!(
+        decode_channel::<InputEvent>(b.as_bytes()),
+        Err(DecodeError::Malformed)
+    );
+}
+
+#[test]
+fn debug_never_shows_secrets() {
+    let join = ToServer::TechJoin {
+        version: 1,
+        token: "s3cret-token".into(),
+        session_id: "4821".into(),
+    };
+    let shown = format!("{join:?} {join:#?}");
+    assert!(!shown.contains("s3cret"), "{shown}");
+    assert!(shown.contains("4821"), "{shown}");
+
+    let joined = FromServer::Joined {
+        resume_token: "r".into(),
+        ice: vec![ice()],
+    };
+    let shown = format!("{joined:?} {joined:#?}");
+    assert!(!shown.contains("s3cret"), "{shown}");
+    assert!(shown.contains("relay.example"), "{shown}");
+}
+
+#[test]
+fn decode_error_does_not_echo_the_input() {
+    let b = br#"{"type":"techJoin","version":"s3cret-token"}"#;
+    let e = decode_signal::<ToServer>(b).unwrap_err();
+    assert!(!format!("{e} {e:?}").contains("s3cret"));
+}
+
+proptest! {
+    #[test]
+    fn random_bytes_never_panic(b in vec(any::<u8>(), 0..4096)) {
+        let _ = decode_signal::<ToServer>(&b);
+        let _ = decode_channel::<InputEvent>(&b);
+    }
+
+    #[test]
+    fn corrupted_messages_never_panic(at in any::<prop::sample::Index>(), byte in any::<u8>()) {
+        for mut b in [
+            encode(&cursor_shape(4, 4)),
+            encode(&ControlMessage::ScreenProtected(true)),
+            encode(&FromServer::Joined { resume_token: "r".into(), ice: vec![ice()] }),
+        ] {
+            let i = at.index(b.len());
+            b[i] = byte;
+            let _ = decode_signal::<FromServer>(&b);
+            let _ = decode_channel::<ControlMessage>(&b);
+        }
+    }
+}

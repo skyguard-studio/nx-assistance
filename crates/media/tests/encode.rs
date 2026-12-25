@@ -246,6 +246,62 @@ fn scrolling(gpu: &Gpu, cfg: EncoderConfig) -> Vec<Frame> {
     (0..30).map(|i| page(gpu, cfg, i * 9)).collect()
 }
 
+/// A film full of noise in a window over a still page. It covers this share of
+/// the screen, and has 16 images that are all different.
+fn film(gpu: &Gpu, cfg: EncoderConfig, share: f64) -> Vec<Frame> {
+    let grain = |x: u32, y: u32, n: u32| {
+        let hash =
+            x.wrapping_mul(0x466_f45d) ^ y.wrapping_mul(0x127_409f) ^ n.wrapping_mul(0x4f9_ffb7);
+        let hash = (hash ^ hash >> 13).wrapping_mul(0x5bd1_e995);
+        ((hash ^ hash >> 15) & 63) as u8
+    };
+    let (w, h) = (cfg.width, cfg.height);
+    let part = |size: u32| (f64::from(size) * share.sqrt()) as u32;
+    (0..16)
+        .map(|n| {
+            let mut data = vec![128; (w * h * 3 / 2) as usize];
+            for (i, luma) in (0..w * h).zip(&mut data) {
+                let (x, y) = (i % w, i / w);
+                let inside = x < part(w) && y < part(h);
+                *luma = if inside {
+                    90 + grain(x / 6, y / 6, n)
+                } else {
+                    220
+                };
+            }
+            texture(gpu, w, h, DXGI_FORMAT_NV12, &data)
+        })
+        .collect()
+}
+
+/// Plays a film for 10 s, with a new image every so many of the screen, and
+/// returns the bits and the images per second of the last 5.
+///
+/// `gated` skips images like `VideoBudget`, in the transport: it lets through a
+/// little more than the bitrate, and nothing while over 40 ms wait to be sent.
+fn play(encoder: &mut Encoder, images: &[Frame], bps: u32, period: usize, gated: bool) -> [u32; 2] {
+    let start = Instant::now();
+    let rate = f64::from(bps) / 0.8 * 0.85;
+    let (mut paid_at, mut bytes, mut count) = (0.0f64, 0, 0);
+    for i in 0..600 {
+        let time = i as f64 / 60.0;
+        if gated && paid_at - 0.04 > time {
+            continue;
+        }
+        let frame = at(
+            &images[i / period % images.len()],
+            start + Duration::from_secs_f64(time),
+        );
+        let encoded = encoder.encode(&frame, false).unwrap().unwrap();
+        paid_at = paid_at.max(time) + encoded.annex_b.len() as f64 * 8.0 / rate;
+        if i >= 300 {
+            bytes += encoded.annex_b.len() as u32;
+            count += 1;
+        }
+    }
+    [bytes * 8 / 5, count / 5]
+}
+
 /// The same image, captured at another time.
 fn at(frame: &Frame, captured_at: Instant) -> Frame {
     Frame {
@@ -544,26 +600,21 @@ fn no_keyframe_comes_unasked() {
 #[ignore = "hardware"]
 fn bitrate_changes_while_running() {
     let (_turn, gpu) = primary_gpu();
-    let images = scrolling(&gpu, HD);
+    let images = film(&gpu, HD, 0.5);
     let start = Instant::now();
     for kind in KINDS {
-        let mut encoder = Encoder::new(
-            &gpu,
-            EncoderConfig {
-                bitrate_bps: 1_000_000,
-                ..HD
-            },
-            kind,
-        )
-        .unwrap();
-        assert_eq!(encoder.kind(), kind);
+        let cfg = EncoderConfig {
+            bitrate_bps: 2_000_000,
+            ..HD
+        };
+        let mut encoder = encoder(&gpu, cfg, kind);
         let mut n = 0;
         // Encodes three seconds and returns the bits per second of the last.
         let mut measure = |encoder: &mut Encoder| {
             let mut bytes = 0;
             for i in 0..180 {
                 let time = start + Duration::from_secs(1) * n / 60;
-                let frame = at(&images[n as usize % 30], time);
+                let frame = at(&images[n as usize % images.len()], time);
                 n += 1;
                 let encoded = encoder.encode(&frame, false).unwrap().unwrap();
                 assert_eq!(encoded.keyframe, n == 1);
@@ -576,19 +627,47 @@ fn bitrate_changes_while_running() {
         let low = measure(&mut encoder);
         encoder.set_bitrate(8_000_000).unwrap();
         let high = measure(&mut encoder);
-        encoder.set_bitrate(1_000_000).unwrap();
+        encoder.set_bitrate(2_000_000).unwrap();
         let low_again = measure(&mut encoder);
-        eprintln!("{kind:?}: {low} b/s at 1 Mb/s, {high} at 8, {low_again} at 1");
-        assert!(high > low * 3 / 2, "{kind:?}: {low}, then {high}");
-        assert!(
-            low_again < high * 3 / 4,
-            "{kind:?}: {high}, then {low_again}"
-        );
+        eprintln!("{kind:?}: {low} b/s at 2 Mb/s, {high} at 8, {low_again} at 2");
+        // The film needs more than either.
+        for (got, asked) in [(low, 2), (high, 8), (low_again, 2)] {
+            let expected = asked * 750_000..=asked * 1_250_000;
+            assert!(expected.contains(&got), "{kind:?}: {got} at {asked} Mb/s");
+        }
         assert_eq!(
             encoder.set_bitrate(0),
             Err(MediaError::InvalidEncoderConfig)
         );
     }
+}
+
+/// Most of the screen is still, and the film may have fewer images than it.
+#[test]
+#[ignore = "hardware"]
+fn a_film_keeps_to_the_bitrate() {
+    let (_turn, gpu) = primary_gpu();
+    let images = film(&gpu, FULL_HD, 0.16);
+    let mut wrong = Vec::new();
+    for kind in KINDS {
+        for mbps in [2, 5] {
+            for period in 1..=4 {
+                let bps = mbps * 1_000_000;
+                let cfg = EncoderConfig {
+                    bitrate_bps: bps,
+                    ..FULL_HD
+                };
+                let play = |gated| play(&mut encoder(&gpu, cfg, kind), &images, bps, period, gated);
+                let ([free, _], [_, fps]) = (play(false), play(true));
+                let case = format!("{kind:?}, {mbps} Mbps, a new image every {period}");
+                eprintln!("{case}: {free} b/s, and {fps} fps if it has to wait");
+                if free > bps / 4 * 5 || fps < 30 {
+                    wrong.push(case);
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Nothing newer can be seen while a keyframe is on its way.

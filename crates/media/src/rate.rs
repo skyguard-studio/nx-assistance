@@ -2,6 +2,7 @@
 //!
 //! The number that says it is the quantizer of H.264, from 0 to 51.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 /// Text looks the same as in the original from here down.
@@ -11,10 +12,21 @@ pub(crate) const COARSEST: u32 = 51;
 /// Longest time that a keyframe may take to be sent: nothing newer can be seen
 /// meanwhile.
 const KEYFRAME_TIME: Duration = Duration::from_millis(250);
-/// The bytes that may wait to be sent before the images have to get coarser.
-const LONGEST_QUEUE: Duration = Duration::from_millis(100);
-/// Below this they can get sharper again.
+/// The images of this long have to fit together in the bitrate.
+const WINDOW: Duration = Duration::from_millis(400);
+/// How much of it they should use, since the next ones may need more.
+const SHARE: f64 = 0.9;
+/// How long an image can take to be sent, on average, for 30 per second.
+const IMAGE_TIME: Duration = Duration::from_millis(33);
+/// Up to so many together may take longer: something that changed only once.
+const FEW_IMAGES: usize = 4;
+/// Steps that halve the bytes. It varies, but a wrong value is only slower to
+/// get to the right quantizer, as each image is measured again.
+const HALVING: f64 = 7.0;
+/// With this much left to send, images can get sharper again.
 const SHORT_QUEUE: Duration = Duration::from_millis(20);
+/// The most that counts as left to send: a new screen and a little more.
+const LONGEST_QUEUE: Duration = Duration::from_millis(300);
 /// Share of the screen that changes at once when another window covers it.
 const SUDDEN: f64 = 0.25;
 
@@ -42,20 +54,36 @@ fn for_text(limit: usize, pixels: usize) -> u32 {
     qp.ceil().clamp(SHARPEST.into(), COARSEST.into()) as u32
 }
 
+/// Bytes at the sharpest of an image that took these at another quantizer.
+fn at_sharpest(bytes: usize, qp: u32) -> f64 {
+    bytes as f64 * (f64::from(qp - SHARPEST) / HALVING).exp2()
+}
+
+/// An image that was sent not long ago.
+struct Sent {
+    at: Instant,
+    /// What it took.
+    bits: f64,
+    /// What it would have taken at the sharpest. `None` for a new screen, which
+    /// says nothing of what comes after it.
+    sharpest_bits: Option<f64>,
+}
+
 /// Chooses it for each image, for an encoder that does not do it by itself.
+///
+/// It looks at all the images of the last moments together, since most change
+/// little and a few change a lot, and works out which quantizer would have made
+/// them fit.
 pub(crate) struct Pace {
     pixels: usize,
     qp: u32,
-    /// Bits of the previous images that would still be waiting to be sent.
-    queued: f64,
-    /// The same just after the last image.
-    last_queued: f64,
-    /// How many images in a row have left it longer. A single large one, such as
-    /// a keyframe, says nothing of those that follow.
-    growing: u32,
-    last_at: Option<Instant>,
+    sent: VecDeque<Sent>,
+    /// When everything will have left.
+    paid_at: Option<Instant>,
     /// Share of the screen that the previous image changed.
     changed: f64,
+    /// Whether the image being encoded is a new screen.
+    sudden: bool,
 }
 
 impl Pace {
@@ -63,49 +91,79 @@ impl Pace {
         Self {
             pixels,
             qp: SHARPEST,
-            queued: 0.0,
-            last_queued: 0.0,
-            growing: 0,
-            last_at: None,
+            sent: VecDeque::new(),
+            paid_at: None,
             changed: 0.0,
+            sudden: false,
         }
     }
 
     /// For an image of which this share is different from the previous one.
     pub(crate) fn next(&mut self, now: Instant, bps: u32, changed: f64) -> u32 {
-        let since = self.last_at.replace(now);
-        let elapsed = since.map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
-        self.queued = (self.queued - f64::from(bps) * elapsed.as_secs_f64()).max(0.0);
-        let queue = Duration::from_secs_f64(self.queued / f64::from(bps));
-        if queue > LONGEST_QUEUE && self.growing > 1 {
-            self.qp = (self.qp + 2).min(COARSEST);
-        } else if queue < SHORT_QUEUE {
-            self.qp = (self.qp - 1).max(SHARPEST);
+        // The last one stays, in case it made this one wait for longer than that.
+        while self.sent.len() > 1 && self.sent[0].at + WINDOW <= now {
+            self.sent.pop_front();
+        }
+        let fitting = self.fitting(bps);
+        let queue = self.paid_at.map(|at| at.saturating_duration_since(now));
+        if fitting > self.qp {
+            self.qp = fitting;
+        } else if fitting < self.qp && queue.is_none_or(|queue| queue < SHORT_QUEUE) {
+            // The details that were missing take bytes too.
+            self.qp -= 1;
         }
         // Its bytes are only known afterwards, which is too late for a screen
         // that is all new. One that keeps changing takes far fewer.
-        if changed > SUDDEN && self.changed <= SUDDEN {
+        self.sudden = changed > SUDDEN && self.changed <= SUDDEN;
+        if self.sudden {
             self.qp = self.qp.max(for_text(keyframe_limit(bps), self.pixels));
         }
         self.changed = changed;
         self.qp
     }
 
+    /// The sharpest that would have made the last images fit.
+    fn fitting(&self, bps: u32) -> u32 {
+        // While there are few because each one makes the next wait, they would
+        // seem to fit as large as they are.
+        let count = self.sent.len().max(FEW_IMAGES) as u32;
+        let time = WINDOW.mul_f64(SHARE).min(IMAGE_TIME * count);
+        let budget = f64::from(bps) * time.as_secs_f64();
+        let (mut screens, mut others) = (0.0, 0.0);
+        for sent in &self.sent {
+            match sent.sharpest_bits {
+                Some(bits) => others += bits,
+                None => screens += sent.bits,
+            }
+        }
+        // A new screen can take most of it, and the others are still needed.
+        let left = (budget - screens).max(budget / 4.0);
+        let steps = (HALVING * (others / left).log2()).ceil();
+        SHARPEST + steps.clamp(0.0, f64::from(COARSEST - SHARPEST)) as u32
+    }
+
     /// The bytes that an image took at this quantizer.
-    pub(crate) fn spend(&mut self, qp: u32, bytes: usize) {
-        let queued = self.queued + bytes as f64 * 8.0;
-        self.growing = if queued > self.last_queued {
-            self.growing + 1
-        } else {
-            0
-        };
-        (self.queued, self.last_queued) = (queued, queued);
+    pub(crate) fn spend(&mut self, now: Instant, bps: u32, sent: (u32, usize), keyframe: bool) {
+        let (qp, bytes) = sent;
         self.qp = qp;
+        let bits = bytes as f64 * 8.0;
+        let time = Duration::from_secs_f64(bits / f64::from(bps)).min(LONGEST_QUEUE);
+        let paid_at = self.paid_at.map_or(now, |at| at.max(now)) + time;
+        // After a long time with too much, it must not take as long to end.
+        self.paid_at = Some(paid_at.min(now + LONGEST_QUEUE));
+        let new_screen = keyframe || self.sudden;
+        self.sent.push_back(Sent {
+            at: now,
+            bits,
+            sharpest_bits: (!new_screen).then(|| 8.0 * at_sharpest(bytes, qp)),
+        });
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::ops::Range;
+
     use super::*;
 
     const MBPS: u32 = 1_000_000;
@@ -126,13 +184,19 @@ mod tests {
         assert_eq!(coarser(26, 200, 0), COARSEST);
     }
 
-    /// Feeds images of the size that `bytes` gives for a quantizer, and returns
-    /// the quantizers.
-    fn run(pace: &mut Pace, start: Instant, count: u32, bytes: impl Fn(u32) -> usize) -> Vec<u32> {
-        (0..count)
+    /// Feeds images of the size that `bytes` gives for their number and their
+    /// quantizer, and returns the quantizers.
+    fn run(
+        pace: &mut Pace,
+        start: Instant,
+        images: Range<u32>,
+        bytes: impl Fn(u32, u32) -> usize,
+    ) -> Vec<u32> {
+        images
             .map(|i| {
-                let qp = pace.next(start + FRAME * i, 5 * MBPS, 0.0);
-                pace.spend(qp, bytes(qp));
+                let now = start + FRAME * i;
+                let qp = pace.next(now, 5 * MBPS, 0.0);
+                pace.spend(now, 5 * MBPS, (qp, bytes(i, qp)), false);
                 qp
             })
             .collect()
@@ -142,38 +206,80 @@ mod tests {
     fn small_images_are_as_sharp_as_possible() {
         let mut pace = Pace::new(PIXELS);
         let start = Instant::now();
-        assert!(
-            run(&mut pace, start, 60, |_| 1_000)
-                .iter()
-                .all(|&qp| qp == SHARPEST)
-        );
-        // Also after a coarse one, once it has left.
-        pace.spend(48, 150_000);
-        let qps = run(&mut pace, start + FRAME * 60, 60, |_| 1_000);
+        let qps = run(&mut pace, start, 0..60, |_, _| 1_000);
+        assert!(qps.iter().all(|&qp| qp == SHARPEST));
+        // Also after a coarse keyframe, once it has left.
+        pace.spend(start + FRAME * 60, 5 * MBPS, (48, 150_000), true);
+        let qps = run(&mut pace, start, 61..121, |_, _| 1_000);
         assert_eq!(qps[0], 48);
         assert_eq!(qps[59], SHARPEST);
     }
 
     #[test]
     fn bytes_stay_within_the_bitrate() {
-        let mut pace = Pace::new(PIXELS);
-        // 28 Mbps at the sharpest, and a bit under 5 at the coarsest.
-        let bytes = |qp| 60_000 - (qp - SHARPEST) as usize * 2_000;
+        // Images of very different sizes, that go down faster or more slowly
+        // than expected.
+        for period in 1..=4 {
+            for halving in [4.0, 7.0, 10.0] {
+                let bytes = |i, qp| {
+                    let share = (f64::from(SHARPEST) - f64::from(qp)) / halving;
+                    let large = 60_000.0 * share.exp2();
+                    if i % period == 0 { large as usize } else { 200 }
+                };
+                let mut pace = Pace::new(PIXELS);
+                let qps = run(&mut pace, Instant::now(), 0..600, bytes);
+                let sent: usize = (300..600).map(|i| bytes(i, qps[i as usize]) * 8).sum();
+                let mbps = sent as f64 / 5e6;
+                assert!((3.5..5.5).contains(&mbps), "{period}, {halving}: {mbps}");
+            }
+        }
+    }
+
+    /// The transport makes the next image wait if one is too large, and few large
+    /// ones fit in the bitrate as well as many small ones.
+    #[test]
+    fn images_that_have_to_wait_get_smaller() {
         let start = Instant::now();
-        let qps = run(&mut pace, start, 600, bytes);
-        let sent: usize = qps[300..].iter().map(|&qp| bytes(qp) * 8).sum();
-        assert!(
-            (4 * MBPS as usize * 5..6 * MBPS as usize * 5).contains(&sent),
-            "{sent}"
-        );
+        for (mbps, sharpest) in [(2, 40_000.0), (2, 90_000.0), (5, 160_000.0), (5, 230_000.0)] {
+            let bps = mbps * MBPS;
+            let mut pace = Pace::new(PIXELS);
+            // As `VideoBudget`: 85 % of the estimate, of which `bps` is 80 %.
+            let (mut paid_at, mut count) = (start, 0);
+            for i in 0..600 {
+                let now = start + FRAME * i;
+                if paid_at > now + Duration::from_millis(40) {
+                    continue;
+                }
+                let qp = pace.next(now, bps, 0.1);
+                let steps = f64::from(qp - SHARPEST);
+                let bytes = sharpest * (-steps / 7.0).exp2();
+                pace.spend(now, bps, (qp, bytes as usize), i == 0);
+                let time = bytes * 8.0 * 0.8 / 0.85 / f64::from(bps);
+                paid_at = paid_at.max(now) + Duration::from_secs_f64(time);
+                count += u32::from(i >= 300);
+            }
+            assert!(count >= 150, "{sharpest} bytes: {count} images in 5 s");
+        }
+    }
+
+    #[test]
+    fn a_long_excess_is_soon_forgotten() {
+        let mut pace = Pace::new(PIXELS);
+        let start = Instant::now();
+        // Five times what fits, whatever the quantizer.
+        let qps = run(&mut pace, start, 0..3_600, |_, _| 52_000);
+        assert_eq!(qps[3_599], COARSEST);
+        let qps = run(&mut pace, start, 3_600..3_675, |_, _| 300);
+        assert_eq!(qps[74], SHARPEST);
     }
 
     #[test]
     fn a_whole_new_screen_is_coarse_from_the_start() {
         let start = Instant::now();
         let next = |pace: &mut Pace, i, changed| {
-            let qp = pace.next(start + FRAME * i, 10 * MBPS, changed);
-            pace.spend(qp, 1_000);
+            let now = start + FRAME * i;
+            let qp = pace.next(now, 10 * MBPS, changed);
+            pace.spend(now, 10 * MBPS, (qp, 1_000), false);
             qp
         };
         let mut pace = Pace::new(PIXELS);

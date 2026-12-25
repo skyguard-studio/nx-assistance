@@ -155,7 +155,7 @@ impl Encoder {
         let result = if self.keyframe_wanted {
             self.encode_keyframe(nv12)
         } else {
-            self.run(nv12)
+            self.run(nv12, None)
         };
         let result = result.map_err(|e| {
             // A lost device shows up in many ways, a stalled encoder included.
@@ -166,7 +166,9 @@ impl Encoder {
             }
         });
         if let (Input::System(system), Ok(Some(encoded))) = (&mut self.input, &result) {
-            system.pace.spend(system.qp, encoded.annex_b.len());
+            let sent = (system.qp, encoded.annex_b.len());
+            let (now, bps) = (encoded.captured_at, self.cfg.bitrate_bps);
+            system.pace.spend(now, bps, sent, encoded.keyframe);
         }
         // Its answer could still arrive and be taken for that of a later image.
         self.failed = result.as_ref().err().cloned();
@@ -185,33 +187,24 @@ impl Encoder {
         Ok(())
     }
 
-    /// Repeats the keyframe, coarser each time, until it is small enough.
-    ///
-    /// The previous tries are not missed: nothing after a keyframe refers to
-    /// anything before it.
+    /// Encodes it as coarse as needed to be small enough.
     fn encode_keyframe(&mut self, frame: &Frame) -> Result<Option<EncodedFrame>, MediaError> {
         let limit = rate::keyframe_limit(self.cfg.bitrate_bps);
-        let mut last_size = usize::MAX;
         // Usually the same screen as the last time, but it may need less now.
-        self.keyframe_qp = (self.keyframe_qp - 2).max(rate::SHARPEST);
-        let encoded = loop {
+        let mut qp = (self.keyframe_qp - 2).max(rate::SHARPEST);
+        let mut limited = false;
+        let encoded = smallest_keyframe(limit, &mut qp, |qp, again| {
             self.keyframe_wanted = true;
             if self.kind() == EncoderKind::Hardware {
                 // Not all of them can do it. Then the next try is not smaller.
-                let _ = self.mft.set(&CODECAPI_AVEncVideoMinQP, self.keyframe_qp);
+                limited |= self.mft.set(&CODECAPI_AVEncVideoMinQP, qp).is_ok();
             }
-            let Some(encoded) = self.run(frame)? else {
-                break None;
-            };
-            let size = encoded.annex_b.len();
-            if size <= limit || size >= last_size || self.keyframe_qp == rate::COARSEST {
-                break Some(encoded);
-            }
-            last_size = size;
-            self.keyframe_qp = rate::coarser(self.keyframe_qp, size, limit);
-        };
-        if self.kind() == EncoderKind::Hardware {
-            let _ = self.mft.set(&CODECAPI_AVEncVideoMinQP, 0);
+            self.run(frame, Some(KeyframeTry { qp, again }))
+        })?;
+        self.keyframe_qp = qp;
+        if limited {
+            // Otherwise all the images after it would be as coarse.
+            self.mft.set(&CODECAPI_AVEncVideoMinQP, 0)?;
         }
         Ok(encoded)
     }
@@ -232,10 +225,15 @@ impl Encoder {
         }
     }
 
-    fn run(&mut self, frame: &Frame) -> Result<Option<EncodedFrame>, MediaError> {
+    /// `keyframe` is there if one is wanted.
+    fn run(
+        &mut self,
+        frame: &Frame,
+        keyframe: Option<KeyframeTry>,
+    ) -> Result<Option<EncodedFrame>, MediaError> {
         let deadline = Instant::now() + PATIENCE;
         let time = self.clock.next(frame.captured_at);
-        if self.keyframe_wanted {
+        if keyframe.is_some() {
             self.mft.set(&CODECAPI_AVEncVideoForceKeyFrame, 1)?;
         }
         let buffer = match &mut self.input {
@@ -245,11 +243,14 @@ impl Encoder {
             }
             Input::System(system) => {
                 let buffer = system.readback.buffer(&frame.texture, deadline)?;
-                let (now, bps) = (frame.captured_at, self.cfg.bitrate_bps);
-                let changed = system.readback.changed();
-                system.qp = system.pace.next(now, bps, changed);
-                if self.keyframe_wanted {
-                    system.qp = self.keyframe_qp;
+                // Only once for each image, or a repeated one would seem still.
+                if !keyframe.as_ref().is_some_and(|k| k.again) {
+                    let changed = system.readback.changed();
+                    let (now, bps) = (frame.captured_at, self.cfg.bitrate_bps);
+                    system.qp = system.pace.next(now, bps, changed);
+                }
+                if let Some(keyframe) = &keyframe {
+                    system.qp = keyframe.qp;
                 }
                 self.mft.set_quantizer(system.qp)?;
                 buffer
@@ -294,6 +295,42 @@ impl Encoder {
             keyframe,
             captured_at: frame.captured_at,
         }))
+    }
+}
+
+/// One of the times that a keyframe is encoded.
+struct KeyframeTry {
+    qp: u32,
+    /// Whether it is the same image as in the previous call.
+    again: bool,
+}
+
+/// Repeats a keyframe, coarser each time, until it is within the limit. `encode`
+/// gets the quantizer and whether it is a repetition, and `qp` ends up with the
+/// last one.
+///
+/// The previous tries are not missed: nothing after a keyframe refers to
+/// anything before it.
+fn smallest_keyframe(
+    limit: usize,
+    qp: &mut u32,
+    mut encode: impl FnMut(u32, bool) -> Result<Option<EncodedFrame>, MediaError>,
+) -> Result<Option<EncodedFrame>, MediaError> {
+    let mut last: Option<EncodedFrame> = None;
+    loop {
+        let encoded = encode(*qp, last.is_some())?;
+        let Some(encoded) = encoded.filter(|e| e.keyframe || last.is_none()) else {
+            // It refers to a try that nobody will get. The last one can still be
+            // shown, and the keyframe is still wanted.
+            return Ok(last);
+        };
+        let size = encoded.annex_b.len();
+        let smaller = last.is_none_or(|last| size < last.annex_b.len());
+        if !encoded.keyframe || size <= limit || !smaller || *qp == rate::COARSEST {
+            return Ok(Some(encoded));
+        }
+        *qp = rate::coarser(*qp, size, limit);
+        last = Some(encoded);
     }
 }
 
@@ -679,8 +716,10 @@ struct Readback {
     width: usize,
     /// Of both planes.
     rows: usize,
-    /// Some rows of the brightness of the last image, and of the one before.
-    seen: [Vec<u8>; 2],
+    /// Some rows of the brightness of the last image.
+    last_rows: Vec<u8>,
+    /// The same of the one that `changed` compared.
+    compared_rows: Vec<u8>,
 }
 
 /// One of every so many rows is compared with the previous image.
@@ -710,7 +749,8 @@ impl Readback {
             staging: staging.expect("set on success"),
             width: cfg.width as usize,
             rows: cfg.height as usize * 3 / 2,
-            seen: [Vec::new(), Vec::new()],
+            last_rows: Vec::new(),
+            compared_rows: Vec::new(),
         })
     }
 
@@ -747,12 +787,10 @@ impl Readback {
                     .copy_from_nonoverlapping(from.add(row * mapped.RowPitch as usize), self.width);
             }
             context.Unmap(&self.staging, 0);
-            self.seen.swap(0, 1);
-            let seen = &mut self.seen[0];
-            seen.clear();
+            self.last_rows.clear();
             for row in (0..self.rows * 2 / 3).step_by(COMPARED_ROWS) {
                 let row = std::slice::from_raw_parts(to.add(row * self.width), self.width);
-                seen.extend_from_slice(row);
+                self.last_rows.extend_from_slice(row);
             }
             buffer.Unlock()?;
             buffer.SetCurrentLength(len as u32)?;
@@ -760,9 +798,11 @@ impl Readback {
         }
     }
 
-    /// How much of the last image is different from the one before.
-    fn changed(&self) -> f64 {
-        difference(&self.seen[0], &self.seen[1])
+    /// How much of the last image is different from that of the last call.
+    fn changed(&mut self) -> f64 {
+        let changed = difference(&self.last_rows, &self.compared_rows);
+        self.compared_rows.clone_from(&self.last_rows);
+        changed
     }
 }
 
@@ -932,6 +972,46 @@ mod tests {
         assert_eq!(difference(&now, &before), 0.25);
         // There is nothing before the first image.
         assert_eq!(difference(&now, &[]), 0.0);
+    }
+
+    /// Encodes a keyframe of at most 100 bytes with these results, given as size
+    /// and whether they are keyframes. Returns the size of the one chosen, and
+    /// the quantizers used.
+    fn chosen(results: &[Option<(usize, bool)>]) -> (Option<usize>, Vec<u32>) {
+        let mut used = Vec::new();
+        let encoded = smallest_keyframe(100, &mut 26, |qp, again| {
+            assert_eq!(again, !used.is_empty());
+            used.push(qp);
+            Ok(
+                results[used.len() - 1].map(|(size, keyframe)| EncodedFrame {
+                    annex_b: vec![0; size],
+                    keyframe,
+                    captured_at: Instant::now(),
+                }),
+            )
+        });
+        (encoded.ok().unwrap().map(|e| e.annex_b.len()), used)
+    }
+
+    #[test]
+    fn keyframes_are_repeated_until_they_fit() {
+        let key = |size| Some((size, true));
+        assert_eq!(chosen(&[key(100)]), (Some(100), vec![26]));
+        let (size, used) = chosen(&[key(400), key(150), key(90)]);
+        assert_eq!((size, used), (Some(90), vec![26, 38, 42]));
+        // The coarsest is as far as it goes.
+        assert_eq!(chosen(&[key(9_000), key(200)]), (Some(200), vec![26, 51]));
+        // An encoder that ignores the limit: its last one is what counts.
+        assert_eq!(chosen(&[key(400), key(401)]).0, Some(401));
+    }
+
+    #[test]
+    fn what_refers_to_a_discarded_keyframe_is_not_sent() {
+        // Asked for a keyframe, it gave something else.
+        assert_eq!(chosen(&[Some((400, false))]), (Some(400), vec![26]));
+        assert_eq!(chosen(&[Some((400, true)), Some((50, false))]).0, Some(400));
+        assert_eq!(chosen(&[Some((400, true)), None]).0, Some(400));
+        assert_eq!(chosen(&[None]).0, None);
     }
 
     /// Times of images captured at these microseconds.

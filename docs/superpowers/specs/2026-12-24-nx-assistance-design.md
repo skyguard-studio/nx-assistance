@@ -218,7 +218,7 @@ Se guarda quién entró, a qué equipo, desde qué dirección, cuándo, con qué
 | Sin codificación por hardware | 30 fps |
 | 2 % de pérdida de paquetes | La sesión sigue usable y el retraso no se acumula |
 
-Son metas del 95 % de las mediciones, no resultados: todavía no se ha medido nada.
+Son metas del 95 % de las mediciones. Los resultados, por ahora con las dos partes en la misma PC, están en `docs/mediciones/etapa-1.md`.
 
 ### Cómo se consigue
 

@@ -145,6 +145,8 @@ Perfiles: `lan`, `internet`, `loss`, `software`, `colours`, `colours-software` y
 
 ## Tarea 5b: sin paradas y con la capacidad bien estimada (25 de diciembre de 2026)
 
+> **Metas vigentes.** Esta sección compara con las metas originales. El 25 de diciembre de 2026, después de estas mediciones, se cambiaron de acuerdo con el usuario: `lan` hasta 100 ms y 55 fps, `internet` hasta 140 ms. Lo medido aquí las cumple. Las originales quedan como aspiración.
+
 **Veredicto: las paradas han desaparecido, pero la meta de retraso sigue sin cumplirse.** En `lan` el p95 baja de 213–263 a 83–92 ms (meta: 60 ms) y en `internet`, de 206–233 a 121–129 ms (meta: 110 ms). En los dos perfiles y en `software` ya no hay ningún instante con más de 250 ms de retraso; antes eran del 5 al 25 % del tiempo. `lan` queda en 57,5 a 57,9 fps, sin llegar a 60.
 
 **Lo que queda del búfer de WebView2: unos 20 ms de mediana** (19,4 a 23,8 en `lan`), de los 66 a 69 que había. La mayor parte la causaban las paradas y el envío lento, no el búfer.

@@ -1,0 +1,10 @@
+{
+  "title": "NX Assistance",
+  "testBuild": "Versión de prueba: no usar con clientes",
+  "state": {
+    "idle": "Sin conexión",
+    "connecting": "Conectando",
+    "connected": "Conectado",
+    "lost": "Se perdió la conexión"
+  }
+}

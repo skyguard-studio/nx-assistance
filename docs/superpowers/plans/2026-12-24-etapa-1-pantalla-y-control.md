@@ -243,7 +243,7 @@ export class ViewerPeer {
 - [ ] **Paso 2:** `npm test --prefix apps/technician` → FAIL. Implementar. Repetir → PASS.
 - [ ] **Paso 3:** Crear `latency-probe`. Abre una ventana que cambia de color al recibir un clic y el visor en la misma PC, sin servidor. Envía el clic por `pointer`/`input` y toma el tiempo hasta que `requestVideoFrameCallback` entrega el color nuevo. Hace 200 muestras, en menos de 60 s por perfil, e imprime p50, p95 y fps en JSON.
 - [ ] **Paso 4:** Medir cada perfil: `lan` (sin alteración), `internet` (20 ms por sentido), `loss` (20 ms y 2 %) y `software`. De a uno, porque en paralelo compiten por la placa y falsean el resultado.
-- [ ] **Paso 5: Decisión.** Metas p95: `lan` ≤ 60 ms y 60 fps; `internet` ≤ 110 ms (40 de red y 70); `software` 30 fps; `loss` sin crecimiento entre el primer y el último cuarto de las muestras. Anotar los resultados en `docs/mediciones/etapa-1.md`. **Si alguna meta se incumple por más de 25 %, parar y consultar al usuario** antes de probar `libwebrtc`.
+- [ ] **Paso 5: Decisión.** Metas p95: `lan` ≤ 60 ms y 60 fps; `internet` ≤ 110 ms (40 de red y 70); `software` 30 fps; `loss` sin crecimiento entre el primer y el último cuarto de las muestras. Anotar los resultados en `docs/mediciones/etapa-1.md`. **Si alguna meta se incumple por más de 25 %, parar y consultar al usuario** antes de probar `libwebrtc`. **Metas vigentes desde el 25 de diciembre de 2026**, tras medir y consultar al usuario: `lan` ≤ 100 ms y 55 fps; `internet` ≤ 140 ms; las demás no cambian. Se vuelven a medir con dos PC en la Tarea 14.
 - [ ] **Paso 6:** Commit `feat: visor y medición de retraso`.
 
 ### Task 6: Relé

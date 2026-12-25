@@ -213,8 +213,8 @@ Se guarda quién entró, a qué equipo, desde qué dirección, cuándo, con qué
 
 | Situación | Meta |
 |---|---|
-| Red local, 1080p, con codificación por hardware | 60 fps y hasta 60 ms desde la acción hasta verla |
-| Internet directa | Hasta 70 ms por encima del tiempo de ida y vuelta de la red |
+| Red local, 1080p, con codificación por hardware | 55 fps o más y hasta 100 ms desde la acción hasta verla. Aspiración: 60 fps y 60 ms |
+| Internet directa | Hasta 100 ms por encima del tiempo de ida y vuelta de la red. Aspiración: 70 ms |
 | Sin codificación por hardware | 30 fps |
 | 2 % de pérdida de paquetes | La sesión sigue usable y el retraso no se acumula |
 

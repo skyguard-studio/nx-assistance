@@ -5,6 +5,7 @@ members = [
     "crates/media",
     "crates/protocol",
     "crates/transport",
+    "crates/trust",
     "tools/latency-probe",
 ]
 

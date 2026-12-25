@@ -154,3 +154,7 @@ Marca "relay" y pulsa "Gather candidates". Con cada una debe aparecer una fila d
 
 - `sudo apt update && sudo apt upgrade` al menos una vez al mes. El relé está expuesto a internet y coturn ha tenido fallos de seguridad.
 - Si el secreto se filtra, crea otro, cámbialo en `/etc/turnserver.conf` y en el servidor de NX, y ejecuta `sudo systemctl restart coturn`.
+
+## Pendiente: revisión de seguridad externa
+
+La app comprueba que nadie, tampoco el servidor, se ponga en medio de las dos PC. Lo hace el módulo `crates/trust` con la biblioteca [`spake2`](https://crates.io/crates/spake2), que **no tiene una auditoría independiente**. La revisión externa de la etapa 5 debe cubrir `crates/trust` completo y cómo usa esa biblioteca. Hasta entonces, no usar con clientes.

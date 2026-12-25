@@ -211,6 +211,8 @@ async fn slow_network_drops_old_frames() {
     let age = end - last.expect("some frame");
     println!("{count} frames, the last one {age:?} old, worst delay {worst:?}");
     assert!(age < Duration::from_millis(500), "{age:?}");
+    // The worst is at the start, when nobody knows yet how little fits.
+    assert!(worst < Duration::from_millis(700), "{worst:?}");
 }
 
 #[tokio::test]
@@ -309,6 +311,68 @@ async fn respecting_readiness_keeps_every_frame_decodable() {
     assert!(captured.len() > 200, "{} frames", captured.len());
     assert!(decoded * 100 >= captured.len() * 95);
     assert!(age < Duration::from_millis(500), "{age:?}");
+}
+
+/// A quiet screen sends so little that only probing finds out what fits. Here
+/// everything does, so it has to find room for 10 Mbps of video.
+#[tokio::test]
+async fn an_unlimited_network_is_not_taken_for_a_slow_one() {
+    let _turn = turn().await;
+    let (mut host, _technician) = connect(LOOPBACK).await;
+    let start = Instant::now();
+    let mut ticks = tokio::time::interval(FRAME_TIME);
+    let mut sent = 0;
+    let mut estimates = Vec::new();
+    while start.elapsed() < 2 * PATIENCE {
+        tokio::select! {
+            _ = ticks.tick() => {
+                host.send_video(frame(sent, sent == 0, 1_300));
+                sent += 1;
+            }
+            event = host.next_event() => {
+                if let HostEvent::Bandwidth(bps) = event.expect("still connected") {
+                    estimates.push(bps);
+                }
+            }
+        }
+    }
+    println!("estimates: {estimates:?}");
+    let last = *estimates.last().expect("some estimate");
+    // Video may use 85 % of it.
+    assert!(last > 11_800_000, "{last} bps");
+}
+
+/// Finding out what fits must not fill the queues of a network where little does.
+#[tokio::test]
+async fn probing_does_not_delay_a_quiet_screen() {
+    let _turn = turn().await;
+    for rate in [1_000_000, 5_000_000] {
+        let net = TestNet {
+            rate_bps: Some(rate),
+            ..LOOPBACK
+        };
+        let (mut host, mut technician) = connect(net).await;
+        // 0.6 Mbps.
+        let captured = stream(&mut host, 1_300, 2 * PATIENCE).await;
+        // Every 5 s it looks for more.
+        let settled = captured[0] + Duration::from_secs(4);
+        let mut delays = Vec::new();
+        while let Ok(seen) = technician.seen.try_recv() {
+            if let Seen::Frame(f) = seen
+                && captured[f.index as usize] > settled
+            {
+                delays.push(f.received_at - captured[f.index as usize]);
+            }
+        }
+        delays.sort();
+        let worst = *delays.last().expect("some frame");
+        println!(
+            "{rate} bps: {} frames, p95 {:?}, worst {worst:?}",
+            delays.len(),
+            delays[delays.len() * 95 / 100]
+        );
+        assert!(worst < Duration::from_millis(150), "{worst:?}");
+    }
 }
 
 #[tokio::test]

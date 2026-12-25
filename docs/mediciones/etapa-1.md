@@ -4,6 +4,13 @@
 
 **Veredicto: la meta de retraso no se cumple.** El p95 de `lan` es de 192 a 233 ms (meta: 60 ms) y el de `internet`, de 219 a 245 ms (meta: 110 ms). Los dos la superan en mucho más del 25 %, así que el plan pide parar y consultar antes de seguir. Tampoco se llega a 60 fps en `lan`: quedan en unos 50. Se cumplen los 30 fps de `software` y que en `loss` el retraso no crezca.
 
+> **Correcciones posteriores (Tarea 5b).** Las cifras de esta sección no se han cambiado, pero hay que leerlas así:
+>
+> - **Los percentiles de los clics esconden las paradas.** Cada clic espera a que se vea el anterior, así que una parada de 1 s da una sola muestra y el resto del tiempo da muchas. El p95 parece mejor de lo que nota una persona. La Tarea 5b añade el retraso en cualquier instante, que no tiene ese sesgo.
+> - Por eso **no es fiable comparar aquí el p95** de hardware con el de software, ni el del primer cuarto de `loss` con el del último.
+> - "Búfer y decodificación en WebView2" incluye también la espera a que el navegador componga la imagen.
+> - Las tres ejecuciones de `loss` usan las mismas semillas al azar: no son tres casos independientes de pérdida.
+
 ### Comparación con las metas
 
 | Perfil | Meta | Tres ejecuciones | Desvío | Resultado |
@@ -135,3 +142,147 @@ target\release\latency-probe.exe lan
 ```
 
 Perfiles: `lan`, `internet`, `loss`, `software`, `colours`, `colours-software` y `still-capture`. Abre ventanas pequeñas arriba a la izquierda y las cierra al terminar. No hay que tapar esa zona mientras mide.
+
+## Tarea 5b: sin paradas y con la capacidad bien estimada (25 de diciembre de 2026)
+
+**Veredicto: las paradas han desaparecido, pero la meta de retraso sigue sin cumplirse.** En `lan` el p95 baja de 213–263 a 83–92 ms (meta: 60 ms) y en `internet`, de 206–233 a 121–129 ms (meta: 110 ms). En los dos perfiles y en `software` ya no hay ningún instante con más de 250 ms de retraso; antes eran del 5 al 25 % del tiempo. `lan` queda en 57,5 a 57,9 fps, sin llegar a 60.
+
+**Lo que queda del búfer de WebView2: unos 20 ms de mediana** (19,4 a 23,8 en `lan`), de los 66 a 69 que había. La mayor parte la causaban las paradas y el envío lento, no el búfer.
+
+### Comparación con las metas
+
+Una meta de retraso solo se da por cumplida si la cumplen el p95 de los clics **y** el de cualquier instante.
+
+| Perfil | Meta | p95 de los clics | p95 en cualquier instante | Resultado |
+|---|---|---|---|---|
+| `lan` | p95 ≤ 60 ms | 82,7 / 91,7 / 82,9 ms (+38 % / +53 % / +38 %) | 77,3 / 80,8 / 77,3 ms (+29 % / +35 % / +29 %) | **No se cumple** |
+| `lan` | 60 fps | 57,6 / 57,9 / 57,5 | | **No se cumple** (−4 %) |
+| `internet` | p95 ≤ 110 ms | 121,0 / 122,7 / 128,6 ms (+10 % / +12 % / +17 %) | 95,8 / 97,8 / 96,6 ms | **No se cumple**, por los clics |
+| `software` | 30 fps | 57,4 / 57,7 / 57,7 | | Se cumple |
+| `loss` | Sin crecimiento del primer al último cuarto | p50 116 → 121, 118 → 116, 120 → 121 ms; p95 199 → 166, 203 → 155, 253 → 197 ms | | Se cumple, con las reservas de arriba sobre los cuartos |
+
+### El retraso en cualquier instante
+
+Para instantes cada 5 ms de toda la medición: cuánto falta hasta que se muestra la primera imagen capturada en ese momento o después. Un instante sin imagen posterior cuenta como el tiempo que queda hasta el final. No incluye el envío del clic ni pintar la ventana: menos de 1 ms en `lan`, unos 22 ms en `internet` y `loss`. Por eso en estos dos perfiles sale bastante más bajo que el de los clics.
+
+### Antes y después
+
+"Antes" es el código de la Tarea 5 (`26a6aea`) con la sonda nueva. Las 24 ejecuciones son de 200 muestras, de a una; salvo la primera de "antes" en `lan`, que es de unas horas antes, se alternaron. Tiempos en ms.
+
+| Ejecución | Clics p50 / p95 / máx. | Hasta `presentedAt` p50 / p95 | Cualquier instante p50 / p95 / máx. | Tiempo con más de 250 ms | fps | Parada |
+|---|---|---|---|---|---|---|
+| `lan` antes 1 | 118,9 / 213,1 / 950,5 | 102,6 / 196,5 | 120,4 / 372,3 / 1041,5 | 7,7 % | 48,8 | 974 |
+| `lan` antes 2 | 123,2 / 243,7 / 857,8 | 107,0 / 227,1 | 134,7 / 373,4 / 1140,4 | 8,8 % | 48,6 | 1066 |
+| `lan` antes 3 | 117,5 / 262,8 / 714,5 | 102,0 / 255,1 | 113,6 / 322,4 / 962,5 | 8,8 % | 48,6 | 975 |
+| `lan` después 1 | 71,5 / 82,7 / 83,9 | 55,3 / 66,6 | 60,8 / 77,3 / 96,7 | 0,0 % | 57,6 | 90 |
+| `lan` después 2 | 73,1 / 91,7 / 100,7 | 56,6 / 75,3 | 62,7 / 80,8 / 99,5 | 0,0 % | 57,9 | 92 |
+| `lan` después 3 | 70,7 / 82,9 / 83,8 | 54,4 / 66,5 | 59,8 / 77,3 / 96,3 | 0,0 % | 57,5 | 80 |
+| `internet` antes 1 | 138,6 / 233,0 / 901,3 | 122,2 / 216,5 | 110,7 / 316,4 / 1026,4 | 6,2 % | 49,7 | 901 |
+| `internet` antes 2 | 144,7 / 232,2 / 886,0 | 128,2 / 215,7 | 115,0 / 284,4 / 981,8 | 5,4 % | 50,9 | 870 |
+| `internet` antes 3 | 135,5 / 206,4 / 801,6 | 119,2 / 189,9 | 105,9 / 262,1 / 913,5 | 5,2 % | 51,3 | 811 |
+| `internet` después 1 | 111,2 / 121,0 / 131,8 | 94,9 / 104,7 | 79,6 / 95,8 / 114,8 | 0,0 % | 57,2 | 50 |
+| `internet` después 2 | 112,1 / 122,7 / 135,1 | 95,8 / 106,5 | 81,4 / 97,8 / 118,6 | 0,0 % | 57,4 | 70 |
+| `internet` después 3 | 112,7 / 128,6 / 137,4 | 96,4 / 112,3 | 79,6 / 96,6 / 119,3 | 0,0 % | 57,2 | 67 |
+| `loss` antes 1 | 140,5 / 585,1 / 1079,8 | 124,2 / 568,8 | 109,4 / 330,3 / 1100,3 | 6,1 % | 47,6 | 999 |
+| `loss` antes 2 | 138,6 / 507,4 / 1506,4 | 122,3 / 490,9 | 105,6 / 403,0 / 1711,5 | 6,5 % | 49,0 | 1590 |
+| `loss` antes 3 | 143,6 / 578,1 / 1160,5 | 127,1 / 561,5 | 110,0 / 318,4 / 1168,1 | 6,0 % | 47,2 | 1069 |
+| `loss` después 1 | 117,9 / 217,7 / 677,5 | 101,5 / 201,3 | 86,7 / 153,0 / 372,5 | 0,45 % | 40,3 | 126 |
+| `loss` después 2 | 116,4 / 171,0 / 623,2 | 100,1 / 154,5 | 85,4 / 127,0 / 251,5 | 0,01 % | 44,5 | 123 |
+| `loss` después 3 | 120,8 / 245,4 / 573,4 | 104,4 / 228,8 | 87,4 / 136,8 / 256,8 | 0,05 % | 41,5 | 125 |
+| `software` antes 1 | 86,3 / 195,7 / 2000,0 | 70,0 / 179,1 | 75,3 / 1822,2 / 3993,4 | 17,5 % | 36,3 | 3949 |
+| `software` antes 2 | 91,3 / 216,7 / 2000,0 | 74,9 / 200,2 | 80,0 / 1267,4 / 2974,4 | 13,8 % | 37,9 | 2920 |
+| `software` antes 3 | 85,7 / 176,6 / 2000,0 | 69,2 / 160,8 | 80,7 / 2535,1 / 4312,0 | 24,8 % | 34,2 | 4236 |
+| `software` después 1 | 62,6 / 82,7 / 83,9 | 46,3 / 66,5 | 54,9 / 71,8 / 90,1 | 0,0 % | 57,4 | 128 |
+| `software` después 2 | 60,4 / 82,0 / 83,7 | 44,2 / 65,5 | 54,4 / 71,9 / 88,6 | 0,0 % | 57,7 | 134 |
+| `software` después 3 | 62,2 / 82,0 / 83,7 | 45,8 / 65,8 | 54,5 / 72,0 / 89,3 | 0,0 % | 57,7 | 135 |
+
+| Ejecución | Perdidas / sin tomar | Estimación más baja / más alta / última (Mbps) | Keyframes (KB) | Búfer medio según WebView2 (ms) |
+|---|---|---|---|---|
+| `lan` antes 1 | 0 / 0 | 1,1 / 6,8 / 6,8 | 6: 161 a 454 | 64,7 |
+| `lan` antes 2 | 0 / 0 | 1,3 / 6,7 / 6,7 | 6: 160 a 439 | 72,4 |
+| `lan` antes 3 | 0 / 0 | 1,1 / 6,9 / 6,7 | 6: 157 a 409 | 66,0 |
+| `lan` después 1 | 0 / 0 | 4,0 / 40,2 / 37,3 | 1: 141 | 8,9 |
+| `lan` después 2 | 0 / 0 | 4,0 / 39,5 / 38,0 | 1: 146 | 11,5 |
+| `lan` después 3 | 0 / 0 | 4,0 / 41,8 / 38,8 | 1: 130 | 8,9 |
+| `internet` antes 1 | 0 / 3 | 1,1 / 6,7 / 6,4 | 6: 161 a 453 | 42,3 |
+| `internet` antes 2 | 0 / 0 | 1,1 / 6,7 / 6,4 | 6: 160 a 439 | 46,1 |
+| `internet` antes 3 | 0 / 0 | 1,1 / 6,9 / 6,2 | 6: 157 a 409 | 38,9 |
+| `internet` después 1 | 0 / 0 | 4,0 / 46,6 / 42,1 | 1: 132 | 7,9 |
+| `internet` después 2 | 0 / 0 | 4,0 / 48,0 / 43,5 | 1: 78 | 9,7 |
+| `internet` después 3 | 0 / 0 | 4,0 / 44,0 / 41,2 | 1: 128 | 8,8 |
+| `loss` antes 1 | 0 / 8 | 2,7 / 6,5 / 6,4 | 6: 162 a 458 | 39,4 |
+| `loss` antes 2 | 0 / 6 | 1,6 / 6,6 / 6,0 | 6: 146 a 364 | 32,6 |
+| `loss` antes 3 | 0 / 11 | 2,3 / 6,5 / 3,1 | 6: 157 a 409 | 37,5 |
+| `loss` después 1 | 0 / 0 | 4,0 / 15,6 / 15,6 | 1: 53 | 24,6 |
+| `loss` después 2 | 0 / 0 | 4,0 / 44,3 / 43,5 | 1: 53 | 19,2 |
+| `loss` después 3 | 0 / 0 | 4,0 / 43,5 / 43,5 | 1: 53 | 23,3 |
+| `software` antes 1 | 1 / 0 | 0,3 / 5,9 / 1,3 | 5: 158 a 158 | 29,7 |
+| `software` antes 2 | 1 / 0 | 0,3 / 6,6 / 1,3 | 5: 124 a 124 | 35,4 |
+| `software` antes 3 | 4 / 0 | 0,2 / 6,1 / 0,3 | 6: 140 a 140 | 38,0 |
+| `software` después 1 | 0 / 0 | 4,0 / 43,2 / 18,9 | 1: 93 | 8,6 |
+| `software` después 2 | 0 / 0 | 4,0 / 36,3 / 18,8 | 1: 90 | 8,7 |
+| `software` después 3 | 0 / 0 | 4,0 / 40,1 / 14,2 | 1: 93 | 9,1 |
+
+Leer el color tardó de 2,0 a 2,3 ms de mediana. El visor se saltó como máximo 2 imágenes seguidas.
+
+### Dónde se va el tiempo
+
+Rango de las tres ejecuciones, en ms. Los percentiles de las etapas no se suman.
+
+| Etapa | `lan` antes p50 / p95 | `lan` después p50 / p95 | `software` antes p50 / p95 | `software` después p50 / p95 |
+|---|---|---|---|---|
+| Clic hasta la PC del cliente | 0,6 / 0,7–0,8 | 0,6 / 0,7 | 0,5–0,6 / 0,8–0,9 | 0,5–0,6 / 0,8–0,9 |
+| Pintar la ventana | 0,1 / 0,2 | 0,1 / 0,2 | 0,2 / 0,2–0,3 | 0,2 / 0,2–0,3 |
+| Hasta capturarla | 20,6–20,9 / 49,6–57,9 | 18,7–19,5 / 31,4–33,5 | 25,0–28,3 / 49,8–124,3 | 17,4–18,6 / 32,2–33,6 |
+| Conversión | 0,6 / 0,7 | 0,6 / 0,7 | 0,6 / 0,7 | 0,6 / 0,7 |
+| Codificación | 11,4–11,5 / 12,4 | 11,4 / 12,3–12,5 | 5,0–5,1 / 5,8–6,1 | 5,1–5,3 / 6,0–6,2 |
+| Envío hasta el último paquete | 1,1–1,8 / 10,0–10,9 | 0,6 / 0,7–0,9 | 13,5–13,6 / 15,7–17,0 | 0,8 / 1,0–1,1 |
+| **Búfer, decodificación y composición en WebView2** | **66,4–68,7 / 129,8–152,9** | **19,4–23,8 / 31,1–35,5** | **21,3–24,2 / 44,7–96,0** | **20,6–21,6 / 31,1–32,7** |
+| De eso, decodificación | 0,7 / 1,1–1,3 | 0,7 / 1,0 | 0,8 / 1,1–1,2 | 0,8 / 1,3–1,7 |
+| Hasta el refresco previsto | 16,3 / 16,6 | 16,3–16,4 / 16,4–16,5 | 16,4 / 16,6 | 16,3 / 16,5 |
+
+De los unos 20 ms que quedan en WebView2, él mismo cuenta de 9 a 12 en su búfer; el resto es sobre todo esperar a la composición. Aunque esa etapa desapareciera, el p95 de `lan` quedaría, restando, cerca de los 60 ms y sin margen: las otras etapas grandes son la captura (19), la codificación por hardware (11) y el refresco (16).
+
+### Causa de la estimación baja
+
+`str0m` entrega los paquetes de uno en uno y pide un turno entre ellos. El temporizador de tokio cuenta en milisegundos y tarda de 1 a 2 ms aunque el turno sea inmediato. Así no salían más de unos 6 Mbps con paquetes de 1250 bytes, ni más de 1,3 con los de relleno de 240. Las pruebas de capacidad, pensadas para 48 Mbps durante 15 ms, tardaban unos 105 ms, y `str0m` tomaba por capacidad de la red la velocidad de nuestro propio bucle. No había pérdidas ni señales de congestión. Lo mismo alargaba los keyframes: 455 KB son 364 paquetes, más de medio segundo.
+
+### Qué dio cada cambio
+
+De una a tres ejecuciones de `lan` tras cada uno, en ms; cada cambio incluye los anteriores.
+
+| Cambio | `lan`: p95 de los clics / en cualquier instante / máx. en cualquier instante | Qué aportó |
+|---|---|---|
+| Antes | 213–263 / 322–373 / 963–1140 | |
+| Esperas cortas a tiempo | 83 / 77 / 185–201 | Casi toda la mejora: la estimación pasa de unos 6,8 a unos 40 Mbps |
+| Buscar capacidad según lo medido | 82 / 79 / 148 | Nada en `lan`. En una red simulada de 1 Mbps evita que las pruebas, ya rápidas, retrasen la imagen 750 ms (queda en 67) |
+| Sin keyframes periódicos | 83 / 77–78 / 94–98 | Quita los picos que quedaban, cada 10 s |
+| Keyframes en 250 ms | 82–83 / 77–78 / 95–96 | Nada en `lan`, donde sobra capacidad. Cuenta en redes lentas |
+| El ritmo sigue a la estimación | 83–92 / 77–81 / 96–100 | Nada en `lan`; las cifras quedan dentro de la variación entre ejecuciones |
+
+Se probó y se descartó: empezar suponiendo 1 o 2 Mbps en lugar de 4 (con una avalancha de paquetes falsos se decodificaban 21 y 46 imágenes de 120, en vez de 108) y retener la segunda imagen hasta la primera medida (92 de 120, sin necesidad).
+
+### Tamaño de los keyframes
+
+Tiempo de envío de un keyframe de 1080p lleno de texto, al ritmo del codificador. Son tres por caso: al empezar, en movimiento y con la pantalla quieta.
+
+| Ritmo | Hardware (ms) | Software (ms) |
+|---|---|---|
+| 1 Mbps | 1066 / 1065 / 663 | 1083 / 1082 / 695 |
+| 2 Mbps | 533 / 532 / 331 | 541 / 541 / 347 |
+| 3 Mbps | 355 / 355 / 226 | 361 / 360 / 231 |
+| 5 Mbps | 244 / 244 / 182 | 229 / 229 / 229 |
+| 10 Mbps | 180 / 180 / 152 | 225 / 225 / 216 |
+| 20 Mbps | 137 / 137 / 132 | 236 / 236 / 243 |
+
+**Por debajo de unos 5 Mbps, los 250 ms no se cumplen con ninguno de los dos**: ni con la compresión máxima cabe una pantalla así en 1080p. Hará falta reducir la imagen, que es de la Tarea 10.
+
+- El tamaño del búfer de control de ritmo no sirve: AMD lo acepta, pero con el más pequeño que se probó los keyframes aún tardaban unos 390 ms a 10 Mbps. El límite de compresión sí lo respeta, imagen a imagen.
+- El codificador de Windows acepta los mismos límites y no los aplica una vez en marcha. Con ritmo constante, además, podía quedarse en 51 Mbps con 2 pedidos tras un keyframe. Ahora la compresión de cada imagen la decide nuestro código, y subir el ritmo ya no obliga a sustituirlo.
+- Un keyframe muy comprimido se lee, con manchas alrededor de las letras. Las imágenes siguientes lo aclaran en cerca de 1 s (de 17 a 40 dB por hardware a 10 Mbps, y de 22 a 36 por software). Con la pantalla quieta, quien captura tiene que volver a enviar la última imagen para que eso pase.
+
+### Lo que empeora o queda pendiente
+
+- **`loss` tiene menos fps: 40 a 45, frente a 47 a 49.** El codificador ya usa el ritmo que tiene, las imágenes ocupan unos 9 KB en vez de 1 y a cada una le toca más a menudo perder un paquete. Es la explicación probable, sin comprobar. Aun así, el tiempo con más de 250 ms baja del 6 % a menos del 0,5 %.
+- Por software, una pantalla del todo nueva justo después de un desplazamiento puede tardar en salir unos 550 ms a 5 Mbps.
+- No hay medidas con dos PC, con una red real lenta, ni con placas de Intel o NVIDIA.

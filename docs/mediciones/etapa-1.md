@@ -304,20 +304,32 @@ Prueba con el codificador real: 1080p, últimos 5 s de 10. "Con espera" imita al
 | Lo mismo, cada 3 | 5,0 / 60 | **6,4** / **16** | 4,7 / 60 |
 | Lo mismo, cada 4 | 4,9 / 56 | 4,8 / 45 | 4,8 / 45 |
 
+Con la película en el 90 % de la pantalla, "antes" es una versión intermedia de esta misma ronda, que tomaba cada imagen por una pantalla nueva:
+
+| 90 % de la pantalla | Hardware: Mbps / fps con espera | Software, versión intermedia | Software después |
+|---|---|---|---|
+| 5 Mbps, cada refresco / 2 / 3 / 4 | 4,8 a 4,9 / 49 a 53 | 4,3 a 4,6 / 60 | 4,1 a 4,3 / 60 |
+| 10 Mbps, cada refresco | 9,9 / 56 | 9,0 / 60 | 9,0 / 60 |
+| 10 Mbps, cada 2 | 9,9 / 55 | **14,4** / 59 | 9,1 / 60 |
+| 10 Mbps, cada 3 | 10,0 / 55 | 10,4 / 60 | 9,1 / 60 |
+| 10 Mbps, cada 4 | 9,9 / 57 | 8,8 / 60 | 8,3 / 60 |
+
 En negrita, lo que no llega a 30 fps o pasa del ritmo pedido en más de un 25 %.
 
-**Límite:** si la película ocupa el 90 % de la pantalla, a 2 Mbps salen 3,2 Mbps con imagen nueva en cada refresco y 2,5 cada dos, ya con la compresión máxima. Con espera son 39 y 47 fps. A 5 Mbps cabe.
+**Límite:** a 2 Mbps y con el 90 % de la pantalla salen 3,2 Mbps con imagen nueva en cada refresco y 2,5 cada dos. Es la compresión máxima: con 1 Mbps pedido salen los mismos. Con espera son 39 y 47 fps a 2 Mbps, y 19 a 1 Mbps.
 
 Nuevas ejecuciones de 200 muestras, en ms:
 
 | Ejecución | Clics p50 / p95 / máx. | Cualquier instante p50 / p95 / máx. | Tiempo con más de 250 ms | fps | Parada | Keyframe (KB) |
 |---|---|---|---|---|---|---|
-| `software` 1 | 68,6 / 83,5 / 100,0 | 58,4 / 78,1 / 98,5 | 0 % | 57,0 | 148 | 140 |
-| `software` 2 | 71,4 / 83,6 / 99,7 | 62,2 / 80,3 / 98,5 | 0 % | 57,4 | 165 | 140 |
-| `software` 3 | 62,8 / 82,9 / 91,1 | 54,6 / 72,4 / 95,0 | 0 % | 57,8 | 145 | 94 |
-| `lan` (comprobación) | 68,5 / 82,1 / 84,0 | 59,0 / 76,7 / 94,1 | 0 % | 57,2 | 96 | 129 |
+| `software` 1 | 68,5 / 82,8 / 99,5 | 58,5 / 77,6 / 96,9 | 0 % | 57,5 | 118 | 145 |
+| `software` 2 | 66,0 / 83,3 / 97,9 | 56,9 / 76,2 / 96,2 | 0 % | 57,1 | 171 | 145 |
+| `software` 3 | 63,5 / 81,6 / 100,6 | 56,4 / 74,9 / 100,1 | 0 % | 57,4 | 131 | 145 |
+| `lan` (comprobación) | 71,5 / 82,9 / 83,9 | 60,6 / 77,7 / 96,7 | 0 % | 57,6 | 107 | 112 |
 
-Las metas quedan igual que arriba. En `software`, dos ejecuciones salen de 6 a 9 ms peores de mediana que antes. Son las que empezaron con un keyframe mayor, por lo que había en pantalla, y con más búfer en WebView2; el resto de las imágenes ocupa lo mismo. No se ha comprobado que sea la causa.
+Las metas quedan igual que arriba. Otras tres de `software` con la versión intermedia dieron p50 de 63 a 71 y p95 de 83 a 84.
+
+En `software`, la mediana sale de 1 a 8 ms peor que en las tres ejecuciones de arriba, y el p95 de cualquier instante de 3 a 6. Estas empezaron con un keyframe mayor (145 KB en vez de unos 92) y con más búfer en WebView2 (12 a 14 ms en vez de 9). Pruebas con el control anterior y un keyframe así también llegaron a 68 ms, por lo que puede venir de lo que había en pantalla. No está demostrado.
 
 ### Procesador del hilo de red
 

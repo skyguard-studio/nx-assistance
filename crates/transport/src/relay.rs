@@ -6,6 +6,8 @@
 
 mod messages;
 mod path;
+#[cfg(test)]
+mod renewals;
 mod tls;
 
 use std::io;
@@ -189,42 +191,7 @@ impl Route {
             let (udp, server) = connect_udp(addresses).await.map_err(unreachable)?;
             (Wire::Udp(udp), server)
         };
-        let local = wire.local_addr().map_err(unreachable)?;
-        let link = Arc::new(Link {
-            wire,
-            server,
-            local,
-            channels: Mutex::default(),
-            closing: AtomicBool::new(false),
-            released: Notify::new(),
-        });
-        // From here on, the credentials are used.
-        let refused = |_| TransportError::RelayRefused;
-        let client = Client::new(ClientConfig {
-            stun_serv_addr: String::new(),
-            turn_serv_addr: server.to_string(),
-            username: self.username,
-            password: self.credential,
-            realm: String::new(),
-            software: String::new(),
-            rto_in_ms: 0,
-            conn: link.clone(),
-            vnet: None,
-        })
-        .await
-        .map_err(refused)?;
-        client.listen().await.map_err(refused)?;
-        match client.allocate().await {
-            Ok(allocation) => Ok(Relay {
-                allocation: Box::new(allocation),
-                client,
-                link,
-            }),
-            Err(_) => {
-                let _ = client.close().await;
-                Err(TransportError::RelayRefused)
-            }
-        }
+        Relay::open(wire, server, self.username, self.credential).await
     }
 }
 
@@ -250,20 +217,26 @@ async fn connect_tcp(addresses: Vec<SocketAddr>) -> io::Result<(TcpStream, Socke
 async fn connect_udp(addresses: Vec<SocketAddr>) -> io::Result<(UdpSocket, SocketAddr)> {
     let mut failure = io::ErrorKind::NotFound.into();
     for address in addresses {
-        let own: IpAddr = match address.ip() {
-            // Nobody else needs to reach the socket.
-            ip if ip.is_loopback() => ip,
-            IpAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
-            IpAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
-        };
-        let socket = UdpSocket::bind((own, 0)).await?;
-        // Windows discards then what comes from anywhere else.
-        match socket.connect(address).await {
-            Ok(()) => return Ok((socket, address)),
+        match udp_towards(address).await {
+            Ok(socket) => return Ok((socket, address)),
             Err(e) => failure = e,
         }
     }
     Err(failure)
+}
+
+async fn udp_towards(relay: SocketAddr) -> io::Result<UdpSocket> {
+    let own: IpAddr = match relay.ip() {
+        // Nobody else needs to reach the socket.
+        ip if ip.is_loopback() => ip,
+        IpAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
+        IpAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
+    };
+    // Fails if this PC does not use that version of IP.
+    let socket = UdpSocket::bind((own, 0)).await?;
+    // Windows discards then what comes from anywhere else.
+    socket.connect(relay).await?;
+    Ok(socket)
 }
 
 /// An address in a relay.
@@ -274,8 +247,54 @@ pub(crate) struct Relay {
 }
 
 impl Relay {
+    async fn open(
+        wire: Wire,
+        server: SocketAddr,
+        username: String,
+        credential: String,
+    ) -> Result<Self, TransportError> {
+        let local = wire
+            .local_addr()
+            .map_err(|_| TransportError::RelayUnreachable)?;
+        let link = Arc::new(Link {
+            wire,
+            server,
+            local,
+            channels: Mutex::default(),
+            closing: AtomicBool::new(false),
+            released: Notify::new(),
+        });
+        // From here on, the credentials are used.
+        let refused = |_| TransportError::RelayRefused;
+        let client = Client::new(ClientConfig {
+            stun_serv_addr: String::new(),
+            turn_serv_addr: server.to_string(),
+            username,
+            password: credential,
+            realm: String::new(),
+            software: String::new(),
+            rto_in_ms: 0,
+            conn: link.clone(),
+            vnet: None,
+        })
+        .await
+        .map_err(refused)?;
+        client.listen().await.map_err(refused)?;
+        match client.allocate().await {
+            Ok(allocation) => Ok(Self {
+                allocation: Box::new(allocation),
+                client,
+                link,
+            }),
+            Err(_) => {
+                let _ = client.close().await;
+                Err(TransportError::RelayRefused)
+            }
+        }
+    }
+
     pub(crate) fn is_udp(&self) -> bool {
-        matches!(self.link.wire, Wire::Udp(_))
+        !matches!(self.link.wire, Wire::Tls(_))
     }
 
     /// The address of this PC that the relay is reached from.
@@ -337,6 +356,9 @@ impl Conn for Relay {
 enum Wire {
     Udp(UdpSocket),
     Tls(Box<Tls>),
+    /// In the place of UDP, with a clock that the test moves.
+    #[cfg(test)]
+    Simulated(renewals::Network),
 }
 
 impl Wire {
@@ -344,6 +366,8 @@ impl Wire {
         match self {
             Self::Udp(socket) => socket.local_addr(),
             Self::Tls(tls) => tls.local_addr(),
+            #[cfg(test)]
+            Self::Simulated(_) => Ok(renewals::LOCAL),
         }
     }
 }
@@ -386,6 +410,8 @@ impl Conn for Link {
                     Err(e) if crate::socket::is_about_one_packet(&e) => continue,
                     Err(e) => return Err(e.into()),
                 },
+                #[cfg(test)]
+                Wire::Simulated(network) => network.receive(buffer).await?,
                 Wire::Tls(tls) => {
                     let message = tls.receive().await?;
                     let Some(room) = buffer.get_mut(..message.len()) else {
@@ -408,12 +434,13 @@ impl Conn for Link {
                 channels.push(channel);
             }
         }
+        // By UDP, what Windows does not send is lost, as it could be anywhere
+        // else on its way. The client must not know: it would give up what it
+        // is renewing, and forget channels that the relay goes on using.
         match &self.wire {
-            // What does not fit is lost, as anywhere else on its way.
-            Wire::Udp(socket) => match socket.send(message).await {
-                Err(e) if !crate::socket::is_about_one_packet(&e) => return Err(e.into()),
-                _ => {}
-            },
+            Wire::Udp(socket) => drop(socket.send(message).await),
+            #[cfg(test)]
+            Wire::Simulated(network) => drop(network.send(message)),
             Wire::Tls(tls) => tls.send(message).await?,
         }
         Ok(message.len())
@@ -453,6 +480,16 @@ impl Conn for Link {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_address_that_cannot_be_used_does_not_hide_the_next_one() {
+        // An IPv4 one, for a socket that is only of IPv6.
+        let unusable = "[::ffff:127.0.0.1]:3478".parse().unwrap();
+        let usable = SocketAddr::from(([127, 0, 0, 1], 3478));
+        assert!(connect_udp(vec![unusable]).await.is_err());
+        let (_, chosen) = connect_udp(vec![unusable, usable]).await.unwrap();
+        assert_eq!(chosen, usable);
+    }
 
     #[test]
     fn urls_are_understood() {

@@ -8,6 +8,7 @@ mod convert;
 mod cursor;
 mod encode;
 mod gpu;
+mod quality;
 mod rate;
 mod slot;
 
@@ -26,6 +27,7 @@ pub use capture::{CaptureEvent, Capturer};
 pub use convert::Converter;
 pub use encode::{EncodedFrame, Encoder, EncoderConfig, EncoderKind};
 pub use gpu::{Frame, Gpu, Rotation};
+pub use quality::QualityController;
 pub use slot::LatestSlot;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

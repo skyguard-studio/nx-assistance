@@ -1,12 +1,13 @@
 //! The client PC's side: captures, encodes and sends, and paints the clicks.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use nx_media::{
     CaptureEvent, Capturer, Converter, Encoder, EncoderConfig, EncoderKind, Frame, Gpu, MediaError,
+    QualityController,
 };
 use nx_protocol::InputEvent;
 use nx_transport::{Channel, HostEvent, HostPeer, VideoSender};
@@ -17,8 +18,6 @@ use crate::window::{Moving, Target};
 
 /// The targets are for 1080p, whatever the monitor has.
 const SIZE: (u32, u32) = (1920, 1080);
-/// Half of the most that the quality control will use.
-const BITRATE: u32 = 10_000_000;
 /// How long a request for a keyframe may wait on a still screen.
 const PATIENCE: Duration = Duration::from_millis(50);
 
@@ -49,6 +48,14 @@ pub struct Host {
     video: JoinHandle<Result<(EncoderKind, Vec<FrameTimes>), MediaError>>,
 }
 
+/// What the session asks of the video.
+#[derive(Default)]
+struct Requests {
+    keyframe: AtomicBool,
+    /// The new bitrate, or zero if it does not change.
+    bitrate: AtomicU32,
+}
+
 #[derive(Default)]
 struct SessionNotes {
     clicks: Vec<Instant>,
@@ -62,14 +69,16 @@ impl Host {
             .await
             .map_err(|e| e.to_string())?;
         let target = Arc::new(Target::open(colour_after(0)));
-        let keyframe = Arc::new(AtomicBool::new(false));
+        let requests = Arc::new(Requests::default());
+        let quality = QualityController::new();
         let (stop, stopped) = oneshot::channel();
         let video = thread::spawn({
-            let (sender, keyframe, prefer) =
-                (peer.video_sender(), keyframe.clone(), profile.encoder);
-            move || stream(&sender, &keyframe, prefer)
+            let (sender, requests) = (peer.video_sender(), requests.clone());
+            let (bitrate, prefer) = (quality.bitrate_bps(), profile.encoder);
+            move || stream(&sender, &requests, bitrate, prefer)
         });
-        let session = tauri::async_runtime::spawn(attend(peer, target.clone(), keyframe, stopped));
+        let session =
+            tauri::async_runtime::spawn(attend(peer, target.clone(), requests, quality, stopped));
         let host = Self {
             target,
             moving: profile.moving.then(Moving::open),
@@ -106,7 +115,8 @@ impl Host {
 async fn attend(
     mut peer: HostPeer,
     target: Arc<Target>,
-    keyframe: Arc<AtomicBool>,
+    requests: Arc<Requests>,
+    mut quality: QualityController,
     mut stopped: oneshot::Receiver<()>,
 ) -> SessionNotes {
     let mut notes = SessionNotes::default();
@@ -128,10 +138,13 @@ async fn attend(
                     target.paint(colour_after(notes.clicks.len()));
                 }
             }
-            Some(HostEvent::KeyframeRequested) => keyframe.store(true, Ordering::Relaxed),
+            Some(HostEvent::KeyframeRequested) => requests.keyframe.store(true, Ordering::Relaxed),
             Some(HostEvent::Bandwidth(bps)) => {
                 let [lowest, highest, _] = notes.bandwidth.unwrap_or([bps; 3]);
                 notes.bandwidth = Some([lowest.min(bps), highest.max(bps), bps]);
+                if let Some(bitrate) = quality.on_bandwidth(bps) {
+                    requests.bitrate.store(bitrate, Ordering::Relaxed);
+                }
             }
             Some(_) => {}
             None => break,
@@ -144,7 +157,8 @@ async fn attend(
 /// Captures and encodes only what can leave at once, until the connection ends.
 fn stream(
     sender: &VideoSender,
-    keyframe: &AtomicBool,
+    requests: &Requests,
+    bitrate_bps: u32,
     prefer: EncoderKind,
 ) -> Result<(EncoderKind, Vec<FrameTimes>), MediaError> {
     let gpu = Gpu::primary()?;
@@ -154,7 +168,7 @@ fn stream(
         width: SIZE.0,
         height: SIZE.1,
         fps: 60,
-        bitrate_bps: BITRATE,
+        bitrate_bps,
     };
     let mut encoder = Encoder::new(&gpu, config, prefer)?;
     let mut last: Option<Frame> = None;
@@ -165,7 +179,7 @@ fn stream(
                 last = Some(converter.convert(&frame, SIZE.0, SIZE.1)?);
             }
             // On a still screen nothing new comes, but the viewer needs it.
-            CaptureEvent::Idle if keyframe.load(Ordering::Relaxed) => {
+            CaptureEvent::Idle if requests.keyframe.load(Ordering::Relaxed) => {
                 if let Some(last) = &mut last {
                     // An old time would look like a very late image.
                     last.captured_at = Instant::now();
@@ -175,7 +189,11 @@ fn stream(
         }
         let Some(image) = &last else { continue };
         let converted_at = Instant::now();
-        let forced = keyframe.swap(false, Ordering::Relaxed);
+        let bitrate = requests.bitrate.swap(0, Ordering::Relaxed);
+        if bitrate != 0 {
+            encoder.set_bitrate(bitrate)?;
+        }
+        let forced = requests.keyframe.swap(false, Ordering::Relaxed);
         let Some(encoded) = encoder.encode(image, forced)? else {
             continue;
         };

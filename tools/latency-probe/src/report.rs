@@ -16,10 +16,19 @@ pub struct PageReport {
     colours: Vec<SeenColour>,
     timing: Option<Timing>,
     clocks: Clocks,
-    timestamps: Vec<u32>,
-    slowest_read_ms: f64,
+    /// Every image shown, in order.
+    images: Vec<Image>,
+    reads_ms: Vec<f64>,
     viewer_stats: Value,
     receiver: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Image {
+    rtp_timestamp: u32,
+    display_at: f64,
+    skipped: u32,
 }
 
 #[derive(Deserialize)]
@@ -33,6 +42,7 @@ struct SeenColour {
 #[serde(rename_all = "camelCase")]
 struct Timing {
     samples: Vec<Sample>,
+    started_at: f64,
     took_ms: f64,
     fps: f64,
 }
@@ -70,6 +80,7 @@ pub fn build(
     page: &PageReport,
     host: &Record,
 ) -> Value {
+    let keyframes = host.frames.iter().filter(|f| f.keyframe);
     let mut result = json!({
         "profile": profile.name,
         "encoder": match host.encoder {
@@ -78,9 +89,9 @@ pub fn build(
         },
         "receiver": page.receiver,
         "viewerStats": page.viewer_stats,
-        "bandwidthLowestAndLast": host.bandwidth,
+        "bandwidthLowestHighestAndLast": host.bandwidth,
         "framesEncoded": host.frames.len(),
-        "keyframes": host.frames.iter().filter(|f| f.keyframe).count(),
+        "keyframeBytes": keyframes.map(|f| f.bytes).collect::<Vec<_>>(),
         "medianFrameBytes": median_bytes(&host.frames),
         "largestFrameBytes": host.frames.iter().map(|f| f.bytes).max(),
     });
@@ -88,11 +99,19 @@ pub fn build(
         result["delay"] = delay(plan, timing);
         result["fps"] = round(timing.fps).into();
         result["tookMs"] = round(timing.took_ms).into();
-        result["slowestReadMs"] = round(page.slowest_read_ms).into();
+        result["colourReadMs"] = summary(&page.reads_ms);
+        // Images that the browser presented without the page knowing.
+        let measured = page
+            .images
+            .iter()
+            .filter(|i| i.display_at >= timing.started_at);
+        result["mostSkipped"] = measured.map(|i| i.skipped).max().into();
         if profile.moving {
             result["longestStopMs"] = longest_stop(&host.frames).map(round).into();
         }
-        result["stages"] = stages(epoch, page, timing, host);
+        let shown = matched(epoch, page, host);
+        result["delayOverTime"] = delay_over_time(page, timing, shown.as_ref());
+        result["stages"] = stages(epoch, page, timing, host, shown.as_ref());
     }
     if !page.colours.is_empty() {
         result["colours"] = colours(&page.colours);
@@ -118,14 +137,16 @@ fn longest_stop(frames: &[FrameTimes]) -> Option<f64> {
 /// From sending the click to the time when the browser expects the image to be
 /// on the monitor. Lost samples count as if they had taken all the time given.
 fn delay(plan: &Plan, timing: &Timing) -> Value {
-    let delay = |s: &Sample| {
-        s.shown
-            .as_ref()
-            .map_or(f64::from(plan.timeout_ms), |shown| {
-                shown.display_at - s.sent_at
-            })
+    let until = |end: fn(&Shown) -> f64| -> Vec<f64> {
+        let lost = f64::from(plan.timeout_ms);
+        let delay = |s: &Sample| {
+            s.shown
+                .as_ref()
+                .map_or(lost, |shown| end(shown) - s.sent_at)
+        };
+        timing.samples.iter().map(delay).collect()
     };
-    let delays: Vec<_> = timing.samples.iter().map(delay).collect();
+    let delays = until(|shown| shown.display_at);
     let quarter = delays.len() / 4;
     let seen = || timing.samples.iter().filter_map(|s| s.shown.as_ref());
     json!({
@@ -133,6 +154,8 @@ fn delay(plan: &Plan, timing: &Timing) -> Value {
         "lost": delays.len() - seen().count(),
         "notTaken": plan.samples - delays.len(),
         "all": summary(&delays),
+        // When the browser handed the image over to be composed.
+        "allUntilPresented": summary(&until(|shown| shown.presented_at)),
         "firstQuarter": summary(&delays[..quarter]),
         "lastQuarter": summary(&delays[delays.len() - quarter..]),
         // The image before was not looked at, so the colour may have come in it.
@@ -140,18 +163,100 @@ fn delay(plan: &Plan, timing: &Timing) -> Value {
     })
 }
 
-/// How long each stage took, for the images that first showed each click.
-fn stages(epoch: Instant, page: &PageReport, timing: &Timing, host: &Record) -> Value {
-    let host_ms = |at: Instant| at.saturating_duration_since(epoch).as_secs_f64() * 1000.0;
-    let page_ms = |at: f64| at + page.clocks.offset_ms;
-    let ticks: Vec<_> = host
-        .frames
-        .iter()
-        .map(|f| (host_ms(f.captured_at) * 90.0) as i64)
-        .collect();
-    let Some(shift) = timestamp_shift(&ticks, &page.timestamps) else {
+/// Which image of the host each timestamp of the video belongs to.
+struct Matched {
+    /// Capture time of every image of the host, in ticks of 90 kHz.
+    ticks: Vec<i64>,
+    shift: i64,
+}
+
+impl Matched {
+    fn frame(&self, rtp_timestamp: u32) -> Option<usize> {
+        nearest(&self.ticks, i64::from(rtp_timestamp) - self.shift)
+    }
+}
+
+fn host_ms(epoch: Instant, at: Instant) -> f64 {
+    at.saturating_duration_since(epoch).as_secs_f64() * 1000.0
+}
+
+fn matched(epoch: Instant, page: &PageReport, host: &Record) -> Option<Matched> {
+    let captured = host.frames.iter().map(|f| host_ms(epoch, f.captured_at));
+    let ticks: Vec<_> = captured.map(|ms| (ms * 90.0) as i64).collect();
+    let timestamps: Vec<_> = page.images.iter().map(|i| i.rtp_timestamp).collect();
+    let shift = timestamp_shift(&ticks, &timestamps)?;
+    Some(Matched { ticks, shift })
+}
+
+/// Time between the instants at which `delay_at_any_time` looks, in ms.
+const STEP_MS: f64 = 5.0;
+/// A person notices a delay longer than this, in ms.
+const NOTICEABLE_MS: f64 = 250.0;
+
+/// The delay that somebody would have found at any moment, whether or not there
+/// was a click then. Clicks wait for the one before, so a stop of a second
+/// delays only one or two of them, and their percentiles barely show it.
+///
+/// It leaves out the way of the click and painting its effect.
+fn delay_over_time(page: &PageReport, timing: &Timing, shown: Option<&Matched>) -> Value {
+    let Some(shown) = shown else {
         return Value::Null;
     };
+    let host_time = |at: f64| at + page.clocks.offset_ms;
+    let images: Vec<_> = page
+        .images
+        .iter()
+        .filter_map(|image| {
+            let captured_at = shown.ticks[shown.frame(image.rtp_timestamp)?] as f64 / 90.0;
+            Some((captured_at, host_time(image.display_at)))
+        })
+        .collect();
+    let start = host_time(timing.started_at);
+    let delays = delay_at_any_time(&images, start, start + timing.took_ms);
+    let noticeable = delays.iter().filter(|d| **d > NOTICEABLE_MS).count();
+    let mut result = summary(&delays);
+    let share = noticeable as f64 / delays.len().max(1) as f64;
+    result["percentOver250Ms"] = ((share * 10_000.0).round() / 100.0).into();
+    result["imagesNotMatched"] = (page.images.len() - images.len()).into();
+    result
+}
+
+/// For instants spread evenly from `start` to `end`, how long it took to show
+/// an image captured then or later. `images` has when each was captured and
+/// displayed. An instant with no later image counts as if one had been shown at
+/// the end, since it took at least that long.
+fn delay_at_any_time(images: &[(f64, f64)], start: f64, end: f64) -> Vec<f64> {
+    let mut images = images.to_vec();
+    images.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // From here on, when the first of this image and the later ones was shown.
+    let mut earliest = f64::INFINITY;
+    for (_, displayed_at) in images.iter_mut().rev() {
+        earliest = earliest.min(*displayed_at);
+        *displayed_at = earliest;
+    }
+    let steps = ((end - start) / STEP_MS).ceil() as u32;
+    (0..steps)
+        .map(|n| {
+            let at = start + f64::from(n) * STEP_MS;
+            let next = images.partition_point(|(captured_at, _)| *captured_at < at);
+            images.get(next).map_or(end, |(_, shown_at)| *shown_at) - at
+        })
+        .collect()
+}
+
+/// How long each stage took, for the images that first showed each click.
+fn stages(
+    epoch: Instant,
+    page: &PageReport,
+    timing: &Timing,
+    host: &Record,
+    matched: Option<&Matched>,
+) -> Value {
+    let Some(matched) = matched else {
+        return Value::Null;
+    };
+    let host_ms = |at: Instant| host_ms(epoch, at);
+    let page_ms = |at: f64| at + page.clocks.offset_ms;
 
     const NAMES: [&str; 9] = [
         "clickOnItsWay",
@@ -167,7 +272,7 @@ fn stages(epoch: Instant, page: &PageReport, timing: &Timing, host: &Record) -> 
     let mut columns = [const { Vec::new() }; NAMES.len()];
     for (sample, (arrived, painted)) in timing.samples.iter().zip(&host.clicks) {
         let Some(shown) = &sample.shown else { continue };
-        let Some(i) = nearest(&ticks, i64::from(shown.rtp_timestamp) - shift) else {
+        let Some(i) = matched.frame(shown.rtp_timestamp) else {
             continue;
         };
         let frame = &host.frames[i];
@@ -299,6 +404,7 @@ mod tests {
         };
         let timing = Timing {
             samples: (0..100).map(sample).collect(),
+            started_at: 0.0,
             took_ms: 1.0,
             fps: 60.0,
         };
@@ -308,6 +414,49 @@ mod tests {
         assert_eq!(result["notTaken"], 100);
         assert_eq!(result["all"]["p50"], 40.0);
         assert_eq!(result["all"]["p95"], 2000.0);
+    }
+
+    /// 60 images per second for a minute, each shown 40 ms after its capture.
+    /// Every 10 s there is one that takes 1 s, with none after it meanwhile.
+    fn with_stops() -> Vec<(f64, f64)> {
+        let mut images = Vec::new();
+        let mut at = 0.0;
+        while at < 60_000.0 {
+            let stopped = (at + 16.0) % 10_000.0 < 16.0;
+            let took = if stopped { 1000.0 } else { 40.0 };
+            images.push((at, at + took));
+            at += if stopped { 976.0 } else { 16.0 };
+        }
+        images
+    }
+
+    #[test]
+    fn stops_show_in_the_delay_over_time() {
+        let images = with_stops();
+        let any_time = summary(&delay_at_any_time(&images, 0.0, 60_000.0));
+        // One click after another, each once the one before was seen.
+        let mut clicks = Vec::new();
+        let mut now = 0.0;
+        while let Some((_, shown_at)) = images.iter().find(|(captured_at, _)| *captured_at >= now) {
+            clicks.push(shown_at - now);
+            now = shown_at + 100.0;
+        }
+        let clicks = summary(&clicks);
+        assert!(clicks["p95"].as_f64() < Some(100.0), "{clicks}");
+        assert!(any_time["p95"].as_f64() > Some(400.0), "{any_time}");
+        assert!(any_time["p50"].as_f64() < Some(60.0), "{any_time}");
+    }
+
+    #[test]
+    fn every_instant_counts() {
+        // Captured, and displayed.
+        let images = [(0.0, 30.0), (10.0, 45.0)];
+        let delays = delay_at_any_time(&images, 0.0, 30.0);
+        // At 0, 5 and 10; and at 15, 20 and 25 there was nothing new.
+        assert_eq!(delays, [30.0, 40.0, 35.0, 15.0, 10.0, 5.0]);
+        assert_eq!(delay_at_any_time(&[], 0.0, 10.0), [10.0, 5.0]);
+        // One that is shown after the end is not cut short.
+        assert_eq!(delay_at_any_time(&[(0.0, 900.0)], 0.0, 5.0), [900.0]);
     }
 
     #[test]

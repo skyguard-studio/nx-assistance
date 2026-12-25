@@ -31,6 +31,9 @@ interface Shown {
   skipped: number;
 }
 
+/** What is noted down of every image, to work out the delay at any moment. */
+type Noted = Pick<Shown, "rtpTimestamp" | "displayAt" | "skipped">;
+
 interface Sample {
   sentAt: number;
   shown: Shown | null;
@@ -88,9 +91,9 @@ async function compareClocks(): Promise<{ offsetMs: number; errorMs: number }> {
 /** Everything shown, in order, and who waits for which colour. */
 class Watcher {
   presented = 0;
-  readonly timestamps: number[] = [];
-  /** Longest time spent reading a colour, to see that it does not disturb. */
-  slowestReadMs = 0;
+  readonly images: Noted[] = [];
+  /** Time spent on each reading of a colour, to see that it does not disturb. */
+  readonly readsMs: number[] = [];
   #wanted: { code: number; found: (shown: Shown) => void } | undefined;
 
   constructor(readonly target: [number, number]) {
@@ -105,12 +108,13 @@ class Watcher {
         skipped: m.presentedFrames - this.presented - 1,
       };
       this.presented = m.presentedFrames;
-      this.timestamps.push(shown.rtpTimestamp);
+      const { rtpTimestamp, displayAt, skipped } = shown;
+      this.images.push({ rtpTimestamp, displayAt, skipped });
       if (!this.#wanted) return;
       // The times above are already taken: reading the colour cannot add to them.
       const before = performance.now();
       const code = codeOf(colourAt(this.target));
-      this.slowestReadMs = Math.max(this.slowestReadMs, performance.now() - before);
+      this.readsMs.push(performance.now() - before);
       if (code === this.#wanted.code) this.#wanted.found(shown);
     };
     video.requestVideoFrameCallback(next);
@@ -163,7 +167,7 @@ async function takeSamples(peer: ViewerPeer, plan: Plan, watcher: Watcher) {
     samples.push({ sentAt, shown: await seen });
   }
   const tookMs = performance.now() - start.at;
-  return { samples, tookMs, fps: ((watcher.presented - start.presented) * 1000) / tookMs };
+  return { samples, startedAt: start.at, tookMs, fps: ((watcher.presented - start.presented) * 1000) / tookMs };
 }
 
 /** Each colour painted by the host, as the page reads it and as the monitor
@@ -208,8 +212,8 @@ async function main() {
     colours,
     timing,
     clocks,
-    timestamps: watcher.timestamps,
-    slowestReadMs: watcher.slowestReadMs,
+    images: watcher.images,
+    readsMs: watcher.readsMs,
     viewerStats: await peer.stats(),
     receiver: await receiverStats(),
   };

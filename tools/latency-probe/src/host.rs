@@ -37,8 +37,8 @@ pub struct Record {
     pub frames: Vec<FrameTimes>,
     /// When each click arrived, and when its colour was painted.
     pub clicks: Vec<(Instant, Instant)>,
-    /// Lowest and last estimate of the capacity of the network.
-    pub bandwidth: Option<(u32, u32)>,
+    /// Lowest, highest and last estimate of the capacity of the network.
+    pub bandwidth: Option<[u32; 3]>,
 }
 
 pub struct Host {
@@ -52,7 +52,7 @@ pub struct Host {
 #[derive(Default)]
 struct SessionNotes {
     clicks: Vec<Instant>,
-    bandwidth: Option<(u32, u32)>,
+    bandwidth: Option<[u32; 3]>,
 }
 
 impl Host {
@@ -130,8 +130,8 @@ async fn attend(
             }
             Some(HostEvent::KeyframeRequested) => keyframe.store(true, Ordering::Relaxed),
             Some(HostEvent::Bandwidth(bps)) => {
-                let lowest = notes.bandwidth.map_or(bps, |(lowest, _)| lowest.min(bps));
-                notes.bandwidth = Some((lowest, bps));
+                let [lowest, highest, _] = notes.bandwidth.unwrap_or([bps; 3]);
+                notes.bandwidth = Some([lowest.min(bps), highest.max(bps), bps]);
             }
             Some(_) => {}
             None => break,

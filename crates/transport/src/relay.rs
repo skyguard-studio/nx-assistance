@@ -491,6 +491,28 @@ mod tests {
         assert_eq!(chosen, usable);
     }
 
+    /// With a real socket. What would follow from an error is in `renewals`.
+    #[tokio::test]
+    async fn what_windows_does_not_send_by_udp_is_not_an_error() {
+        let server = SocketAddr::from(([127, 0, 0, 1], 3478));
+        let (socket, _) = connect_udp(vec![server]).await.unwrap();
+        socket2::SockRef::from(&socket)
+            .shutdown(std::net::Shutdown::Write)
+            .unwrap();
+        let error = socket.send(&[0; 20]).await.unwrap_err();
+        assert!(!crate::socket::is_about_one_packet(&error), "{error}");
+
+        let link = Link {
+            local: socket.local_addr().unwrap(),
+            wire: Wire::Udp(socket),
+            server,
+            channels: Mutex::default(),
+            closing: AtomicBool::new(false),
+            released: Notify::new(),
+        };
+        assert_eq!(link.send_to(&[0; 20], server).await.unwrap(), 20);
+    }
+
     #[test]
     fn urls_are_understood() {
         for (url, expected) in [

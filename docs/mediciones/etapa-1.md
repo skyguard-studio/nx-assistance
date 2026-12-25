@@ -340,6 +340,6 @@ Porcentaje de un núcleo, en release y por 127.0.0.1. Entre paréntesis, las im�
 | 0,6 Mbps | 2,1 % (891 de 901) | 1,8 % (900 de 901) |
 | 10 Mbps | 3,1 % (336 de 901) | 7,2 % (898 de 901) |
 | 20 Mbps | 3,7 % (146 de 901) | 9,5 % (897 de 901) |
-| Avalanchas de paquetes falsos | 97 a 99 % | 100 % |
+| Avalanchas de paquetes falsos | 97 a 100 % | 100 % |
 
 A 20 Mbps queda lejos del 25 %. Durante una avalancha ocupa un núcleo entero, igual que antes de esta tarea, y el vídeo sigue.

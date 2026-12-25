@@ -642,27 +642,32 @@ fn bitrate_changes_while_running() {
     }
 }
 
-/// Most of the screen is still, and the film may have fewer images than it.
+/// The film may have fewer images than the screen, which is then still in
+/// between.
 #[test]
 #[ignore = "hardware"]
 fn a_film_keeps_to_the_bitrate() {
     let (_turn, gpu) = primary_gpu();
-    let images = film(&gpu, FULL_HD, 0.16);
     let mut wrong = Vec::new();
-    for kind in KINDS {
-        for mbps in [2, 5] {
-            for period in 1..=4 {
-                let bps = mbps * 1_000_000;
-                let cfg = EncoderConfig {
-                    bitrate_bps: bps,
-                    ..FULL_HD
-                };
-                let play = |gated| play(&mut encoder(&gpu, cfg, kind), &images, bps, period, gated);
-                let ([free, _], [_, fps]) = (play(false), play(true));
-                let case = format!("{kind:?}, {mbps} Mbps, a new image every {period}");
-                eprintln!("{case}: {free} b/s, and {fps} fps if it has to wait");
-                if free > bps / 4 * 5 || fps < 30 {
-                    wrong.push(case);
+    // On all the screen, 2 Mbps are too few for the software encoder.
+    for (share, rates) in [(0.16, [2, 5]), (0.9, [5, 10])] {
+        let images = film(&gpu, FULL_HD, share);
+        for kind in KINDS {
+            for mbps in rates {
+                for period in 1..=4 {
+                    let bps = mbps * 1_000_000;
+                    let cfg = EncoderConfig {
+                        bitrate_bps: bps,
+                        ..FULL_HD
+                    };
+                    let play =
+                        |gated| play(&mut encoder(&gpu, cfg, kind), &images, bps, period, gated);
+                    let ([free, _], [_, fps]) = (play(false), play(true));
+                    let case = format!("{kind:?}, {share}, {mbps} Mbps, 1 of every {period}");
+                    eprintln!("{case}: {free} b/s, and {fps} fps if it has to wait");
+                    if free > bps / 4 * 5 || fps < 30 {
+                        wrong.push(case);
+                    }
                 }
             }
         }

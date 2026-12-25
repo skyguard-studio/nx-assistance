@@ -82,8 +82,11 @@ pub(crate) struct Pace {
     paid_at: Option<Instant>,
     /// Share of the screen that the previous image changed.
     changed: f64,
-    /// Whether the image being encoded is a new screen.
-    sudden: bool,
+    /// When the last new screen came.
+    sudden_at: Option<Instant>,
+    /// Whether the image being encoded is one, and the only one of late. When
+    /// they keep coming, as in a film, they are what has to fit.
+    exception: bool,
 }
 
 impl Pace {
@@ -94,7 +97,8 @@ impl Pace {
             sent: VecDeque::new(),
             paid_at: None,
             changed: 0.0,
-            sudden: false,
+            sudden_at: None,
+            exception: false,
         }
     }
 
@@ -114,8 +118,10 @@ impl Pace {
         }
         // Its bytes are only known afterwards, which is too late for a screen
         // that is all new. One that keeps changing takes far fewer.
-        self.sudden = changed > SUDDEN && self.changed <= SUDDEN;
-        if self.sudden {
+        self.exception = false;
+        if changed > SUDDEN && self.changed <= SUDDEN {
+            let before = self.sudden_at.replace(now);
+            self.exception = before.is_none_or(|at| at + WINDOW <= now);
             self.qp = self.qp.max(for_text(keyframe_limit(bps), self.pixels));
         }
         self.changed = changed;
@@ -151,7 +157,7 @@ impl Pace {
         let paid_at = self.paid_at.map_or(now, |at| at.max(now)) + time;
         // After a long time with too much, it must not take as long to end.
         self.paid_at = Some(paid_at.min(now + LONGEST_QUEUE));
-        let new_screen = keyframe || self.sudden;
+        let new_screen = keyframe || self.exception;
         self.sent.push_back(Sent {
             at: now,
             bits,
@@ -260,6 +266,29 @@ mod tests {
             }
             assert!(count >= 150, "{sharpest} bytes: {count} images in 5 s");
         }
+    }
+
+    /// Such as a film on the whole screen, with half as many images.
+    #[test]
+    fn a_screen_that_keeps_being_new_is_not_an_exception() {
+        let start = Instant::now();
+        let bps = 20 * MBPS;
+        let mut pace = Pace::new(PIXELS);
+        let mut bits = 0;
+        for i in 0..600 {
+            let now = start + FRAME * i;
+            let new = i % 2 == 0;
+            let qp = pace.next(now, bps, if new { 0.9 } else { 0.0 });
+            let steps = f64::from(qp - SHARPEST);
+            let bytes = if new {
+                400_000.0 * (-steps / 7.0).exp2()
+            } else {
+                200.0
+            };
+            pace.spend(now, bps, (qp, bytes as usize), i == 0);
+            bits += if i >= 300 { bytes as u32 * 8 } else { 0 };
+        }
+        assert!(bits / 5 < bps / 4 * 5, "{} b/s", bits / 5);
     }
 
     #[test]

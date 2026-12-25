@@ -278,11 +278,56 @@ Tiempo de envío de un keyframe de 1080p lleno de texto, al ritmo del codificado
 **Por debajo de unos 5 Mbps, los 250 ms no se cumplen con ninguno de los dos**: ni con la compresión máxima cabe una pantalla así en 1080p. Hará falta reducir la imagen, que es de la Tarea 10.
 
 - El tamaño del búfer de control de ritmo no sirve: AMD lo acepta, pero con el más pequeño que se probó los keyframes aún tardaban unos 390 ms a 10 Mbps. El límite de compresión sí lo respeta, imagen a imagen.
-- El codificador de Windows acepta los mismos límites y no los aplica una vez en marcha. Con ritmo constante, además, podía quedarse en 51 Mbps con 2 pedidos tras un keyframe. Ahora la compresión de cada imagen la decide nuestro código, y subir el ritmo ya no obliga a sustituirlo.
-- Un keyframe muy comprimido se lee, con manchas alrededor de las letras. Las imágenes siguientes lo aclaran en cerca de 1 s (de 17 a 40 dB por hardware a 10 Mbps, y de 22 a 36 por software). Con la pantalla quieta, quien captura tiene que volver a enviar la última imagen para que eso pase.
+- El codificador de Windows acepta los mismos límites y no los aplica una vez en marcha. Con ritmo constante, además, podía quedarse en 51 Mbps con 2 pedidos tras un keyframe. Ahora la compresión de cada imagen la decide nuestro código, y subir el ritmo ya no obliga a sustituirlo. La primera versión de ese control fallaba con una película en pantalla: está corregido más abajo.
+- Un keyframe muy comprimido se lee, con manchas alrededor de las letras. Las imágenes siguientes lo aclaran en cerca de 1 s (de 17 a 40 dB por hardware a 10 Mbps, y de 22 a 35 por software). Con la pantalla quieta, quien captura tiene que volver a enviar la última imagen para que eso pase.
 
 ### Lo que empeora o queda pendiente
 
 - **`loss` tiene menos fps: 40 a 45, frente a 47 a 49.** El codificador ya usa el ritmo que tiene, las imágenes ocupan unos 9 KB en vez de 1 y a cada una le toca más a menudo perder un paquete. Es la explicación probable, sin comprobar. Aun así, el tiempo con más de 250 ms baja del 6 % a menos del 0,5 %.
 - Por software, una pantalla del todo nueva justo después de un desplazamiento puede tardar en salir unos 550 ms a 5 Mbps.
 - No hay medidas con dos PC, con una red real lenta, ni con placas de Intel o NVIDIA.
+
+### Ronda 1: películas con el codificador de Windows
+
+Las 24 ejecuciones de arriba son anteriores a este cambio. La revisión encontró que, con contenido normal, el control del ritmo por software no servía: solo miraba si la cola crecía dos imágenes seguidas, y una imagen casi vacía en medio lo impedía. Ahora mira juntas las imágenes de los últimos 400 ms, y procura que cada una salga a tiempo para 30 por segundo.
+
+Prueba con el codificador real: 1080p, últimos 5 s de 10. "Con espera" imita al transporte, que no deja capturar con más de 40 ms por enviar. Tiempo simulado, sin red.
+
+| Película con ruido | Hardware: Mbps / fps con espera | Software antes | Software después |
+|---|---|---|---|
+| 16 % de la pantalla, 2 Mbps, imagen nueva cada refresco | 2,0 / 57 | 2,0 / 33 | 1,8 / 60 |
+| Lo mismo, cada 2 refrescos | 2,0 / 60 | **9,6** / 46 | 1,9 / 60 |
+| Lo mismo, cada 3 | 2,0 / 59 | **6,4** / 56 | 1,8 / 60 |
+| Lo mismo, cada 4 | 2,0 / 58 | **4,8** / 45 | 1,8 / 60 |
+| 16 % de la pantalla, 5 Mbps, cada refresco | 5,0 / 60 | 5,0 / **16** | 4,6 / 60 |
+| Lo mismo, cada 2 | 5,0 / 60 | **9,6** / **16** | 4,5 / 60 |
+| Lo mismo, cada 3 | 5,0 / 60 | **6,4** / **16** | 4,7 / 60 |
+| Lo mismo, cada 4 | 4,9 / 56 | 4,8 / 45 | 4,8 / 45 |
+
+En negrita, lo que no llega a 30 fps o pasa del ritmo pedido en más de un 25 %.
+
+**Límite:** si la película ocupa el 90 % de la pantalla, a 2 Mbps salen 3,2 Mbps con imagen nueva en cada refresco y 2,5 cada dos, ya con la compresión máxima. Con espera son 39 y 47 fps. A 5 Mbps cabe.
+
+Nuevas ejecuciones de 200 muestras, en ms:
+
+| Ejecución | Clics p50 / p95 / máx. | Cualquier instante p50 / p95 / máx. | Tiempo con más de 250 ms | fps | Parada | Keyframe (KB) |
+|---|---|---|---|---|---|---|
+| `software` 1 | 68,6 / 83,5 / 100,0 | 58,4 / 78,1 / 98,5 | 0 % | 57,0 | 148 | 140 |
+| `software` 2 | 71,4 / 83,6 / 99,7 | 62,2 / 80,3 / 98,5 | 0 % | 57,4 | 165 | 140 |
+| `software` 3 | 62,8 / 82,9 / 91,1 | 54,6 / 72,4 / 95,0 | 0 % | 57,8 | 145 | 94 |
+| `lan` (comprobación) | 68,5 / 82,1 / 84,0 | 59,0 / 76,7 / 94,1 | 0 % | 57,2 | 96 | 129 |
+
+Las metas quedan igual que arriba. En `software`, dos ejecuciones salen de 6 a 9 ms peores de mediana que antes. Son las que empezaron con un keyframe mayor, por lo que había en pantalla, y con más búfer en WebView2; el resto de las imágenes ocupa lo mismo. No se ha comprobado que sea la causa.
+
+### Procesador del hilo de red
+
+Porcentaje de un núcleo, en release y por 127.0.0.1. Entre paréntesis, las imágenes que llegaron.
+
+| Caso | Antes (`26a6aea`) | Ahora |
+|---|---|---|
+| 0,6 Mbps | 2,1 % (891 de 901) | 1,8 % (900 de 901) |
+| 10 Mbps | 3,1 % (336 de 901) | 7,2 % (898 de 901) |
+| 20 Mbps | 3,7 % (146 de 901) | 9,5 % (897 de 901) |
+| Avalanchas de paquetes falsos | 97 a 99 % | 100 % |
+
+A 20 Mbps queda lejos del 25 %. Durante una avalancha ocupa un núcleo entero, igual que antes de esta tarea, y el vídeo sigue.

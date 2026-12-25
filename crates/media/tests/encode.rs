@@ -10,9 +10,10 @@ use nx_media::{
 };
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::*;
-use windows::core::Interface;
+use windows::core::{Interface, w};
 
 const KINDS: [EncoderKind; 2] = [EncoderKind::Hardware, EncoderKind::Software];
 const HD: EncoderConfig = config(1280, 720);
@@ -148,6 +149,98 @@ fn page(gpu: &Gpu, cfg: EncoderConfig, scroll: u32) -> Frame {
     texture(gpu, w, h, DXGI_FORMAT_NV12, &data)
 }
 
+/// A screen full of small text, as Windows draws it: the hardest thing that
+/// people often have on theirs. Also returns its brightness.
+fn document(gpu: &Gpu, cfg: EncoderConfig) -> (Frame, Vec<u8>) {
+    let (w, h) = (cfg.width as i32, cfg.height as i32);
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            // Negative: the first row is the one at the top.
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut luma: Vec<u8>;
+    // SAFETY: Windows gives `bits` room for the size above, and it is read
+    // before releasing everything made here.
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        let mut bits = std::ptr::null_mut();
+        let bitmap = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+        let old_bitmap = SelectObject(dc, bitmap.into());
+        let font = CreateFontW(
+            -13,
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            ANTIALIASED_QUALITY,
+            0,
+            w!("Segoe UI"),
+        );
+        let old_font = SelectObject(dc, font.into());
+        let _ = PatBlt(dc, 0, 0, w, h, WHITENESS);
+        let words = [
+            "the",
+            "client",
+            "accepts",
+            "and",
+            "a",
+            "technician",
+            "sees",
+            "his",
+            "screen",
+            "with",
+            "120",
+            "files",
+            "of",
+            "Windows",
+            "(x86)",
+            "until",
+            "both",
+            "finish;",
+            "Settings",
+            "or",
+        ];
+        for row in 0..h / 17 {
+            let line: Vec<u16> = (0..60)
+                .map(|n| words[((row * 31 + n * n * 7 + n) % 20) as usize])
+                .collect::<Vec<_>>()
+                .join(" ")
+                .encode_utf16()
+                .collect();
+            let _ = TextOutW(dc, 8, row * 17, &line);
+        }
+        let _ = GdiFlush();
+        let pixels = std::slice::from_raw_parts(bits.cast::<[u8; 4]>(), (w * h) as usize);
+        // Shades of grey, within the limited range.
+        luma = pixels
+            .iter()
+            .map(|p| 16 + (u32::from(p[1]) * 219 / 255) as u8)
+            .collect();
+        SelectObject(dc, old_font);
+        SelectObject(dc, old_bitmap);
+        let _ = DeleteObject(font.into());
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(dc);
+    }
+    luma.resize((w * h * 3 / 2) as usize, 128);
+    let frame = texture(gpu, cfg.width, cfg.height, DXGI_FORMAT_NV12, &luma);
+    luma.truncate((w * h) as usize);
+    (frame, luma)
+}
+
 /// Pages that scroll without jumps when shown over and over.
 fn scrolling(gpu: &Gpu, cfg: EncoderConfig) -> Vec<Frame> {
     (0..30).map(|i| page(gpu, cfg, i * 9)).collect()
@@ -234,8 +327,12 @@ impl Decoder {
         }
     }
 
-    /// Fails if the image needs any later one to be shown.
     fn decode(&self, frame: &EncodedFrame) -> Picture {
+        self.quadrants(&self.show(frame))
+    }
+
+    /// Fails if the image needs any later one to be shown.
+    fn show(&self, frame: &EncodedFrame) -> Shown {
         // SAFETY: every buffer is locked while it is used and has the length
         // that Media Foundation reports.
         unsafe {
@@ -266,15 +363,16 @@ impl Decoder {
                     Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => self.choose_output(),
                     result => {
                         result.expect("the image cannot be shown yet");
-                        return self.quadrants(&sample);
+                        return self.copy(&sample);
                     }
                 }
             }
         }
     }
 
-    unsafe fn quadrants(&self, sample: &IMFSample) -> Picture {
-        // SAFETY: as in `decode`.
+    fn copy(&self, sample: &IMFSample) -> Shown {
+        // SAFETY: the buffer is locked while it is read and has the length that
+        // Media Foundation reports.
         unsafe {
             let format = self.transform.GetOutputCurrentType(0).unwrap();
             // The decoded image may have padding at the right and the bottom.
@@ -286,21 +384,45 @@ impl Decoder {
             let bytes = std::slice::from_raw_parts(data, len as usize).to_vec();
             buffer.Unlock().unwrap();
             let pitch = bytes.len() / (rows * 3 / 2);
-            let (w, h) = self.size;
-            assert!(pitch >= w && rows >= h);
-            let pixel = |x: usize, y: usize| {
-                let chroma = (rows + y / 2) * pitch + x / 2 * 2;
-                [bytes[y * pitch + x], bytes[chroma], bytes[chroma + 1]]
-            };
-            // Near the outer corners, where a wrong size or pitch shows.
-            [
-                pixel(8, 8),
-                pixel(w - 8, 8),
-                pixel(8, h - 8),
-                pixel(w - 8, h - 8),
-            ]
+            assert!(pitch >= self.size.0 && rows >= self.size.1);
+            Shown { bytes, pitch, rows }
         }
     }
+
+    fn quadrants(&self, shown: &Shown) -> Picture {
+        let (w, h) = self.size;
+        let pixel = |x: usize, y: usize| {
+            let chroma = (shown.rows + y / 2) * shown.pitch + x / 2 * 2;
+            let bytes = &shown.bytes;
+            [bytes[y * shown.pitch + x], bytes[chroma], bytes[chroma + 1]]
+        };
+        // Near the outer corners, where a wrong size or pitch shows.
+        [
+            pixel(8, 8),
+            pixel(w - 8, 8),
+            pixel(8, h - 8),
+            pixel(w - 8, h - 8),
+        ]
+    }
+
+    /// How close the brightness is to that of the original: the PSNR, in dB.
+    fn likeness(&self, shown: &Shown, original: &[u8]) -> f64 {
+        let (w, h) = self.size;
+        let rows = shown.bytes.chunks(shown.pitch).zip(original.chunks(w));
+        let error: f64 = rows
+            .take(h)
+            .flat_map(|(a, b)| a.iter().zip(b))
+            .map(|(a, b)| f64::from(a.abs_diff(*b)).powi(2))
+            .sum();
+        10.0 * (255.0 * 255.0 / (error / (w * h) as f64)).log10()
+    }
+}
+
+/// A decoded image, in NV12 and maybe with padding.
+struct Shown {
+    bytes: Vec<u8>,
+    pitch: usize,
+    rows: usize,
 }
 
 #[track_caller]
@@ -428,7 +550,7 @@ fn bitrate_changes_while_running() {
         let mut encoder = Encoder::new(
             &gpu,
             EncoderConfig {
-                bitrate_bps: 2_000_000,
+                bitrate_bps: 1_000_000,
                 ..HD
             },
             kind,
@@ -437,28 +559,26 @@ fn bitrate_changes_while_running() {
         assert_eq!(encoder.kind(), kind);
         let mut n = 0;
         // Encodes three seconds and returns the bits per second of the last.
-        let mut measure = |encoder: &mut Encoder, force_keyframe: bool| {
+        let mut measure = |encoder: &mut Encoder| {
             let mut bytes = 0;
             for i in 0..180 {
                 let time = start + Duration::from_secs(1) * n / 60;
                 let frame = at(&images[n as usize % 30], time);
                 n += 1;
-                let encoded = encoder.encode(&frame, force_keyframe && i == 0);
-                let encoded = encoded.unwrap().unwrap();
-                assert_eq!(encoded.keyframe, n == 1 || force_keyframe && i == 0);
+                let encoded = encoder.encode(&frame, false).unwrap().unwrap();
+                assert_eq!(encoded.keyframe, n == 1);
                 if i >= 120 {
                     bytes += encoded.annex_b.len();
                 }
             }
             bytes * 8
         };
-        let low = measure(&mut encoder, false);
+        let low = measure(&mut encoder);
         encoder.set_bitrate(8_000_000).unwrap();
-        // The software encoder needs the keyframe for a raise.
-        let high = measure(&mut encoder, kind == EncoderKind::Software);
-        encoder.set_bitrate(2_000_000).unwrap();
-        let low_again = measure(&mut encoder, false);
-        eprintln!("{kind:?}: {low} b/s at 2 Mb/s, {high} at 8, {low_again} at 2");
+        let high = measure(&mut encoder);
+        encoder.set_bitrate(1_000_000).unwrap();
+        let low_again = measure(&mut encoder);
+        eprintln!("{kind:?}: {low} b/s at 1 Mb/s, {high} at 8, {low_again} at 1");
         assert!(high > low * 3 / 2, "{kind:?}: {low}, then {high}");
         assert!(
             low_again < high * 3 / 4,
@@ -468,6 +588,104 @@ fn bitrate_changes_while_running() {
             encoder.set_bitrate(0),
             Err(MediaError::InvalidEncoderConfig)
         );
+    }
+}
+
+/// Nothing newer can be seen while a keyframe is on its way.
+#[test]
+#[ignore = "hardware"]
+fn keyframes_leave_in_a_quarter_of_a_second() {
+    let (_turn, gpu) = primary_gpu();
+    let scroll = scrolling(&gpu, FULL_HD);
+    let (still, _) = document(&gpu, FULL_HD);
+    let start = Instant::now();
+    for kind in KINDS {
+        for mbps in [1, 2, 3, 5, 10, 20] {
+            let cfg = EncoderConfig {
+                bitrate_bps: mbps * 1_000_000,
+                ..FULL_HD
+            };
+            let mut encoder = encoder(&gpu, cfg, kind);
+            // At the start, while it moves, and after being still for a while.
+            let sizes: Vec<usize> = (0..300)
+                .filter_map(|i| {
+                    let image = if i < 150 {
+                        &scroll[i as usize % 30]
+                    } else {
+                        &still
+                    };
+                    let frame = at(image, start + Duration::from_secs(1) * i / 60);
+                    let forced = matches!(i, 100 | 250);
+                    let encoded = encoder.encode(&frame, forced).unwrap().unwrap();
+                    encoded.keyframe.then_some(encoded.annex_b.len())
+                })
+                .collect();
+            let times: Vec<usize> = sizes.iter().map(|s| s * 8 / mbps as usize / 1000).collect();
+            eprintln!("{kind:?}, {mbps} Mbps: {sizes:?} bytes, {times:?} ms");
+            assert_eq!(sizes.len(), 3);
+            // Below this not even the coarsest image of 1080p fits.
+            let limit = if mbps >= 5 { 250 } else { 1100 / mbps as usize };
+            assert!(times.iter().all(|&ms| ms <= limit), "{kind:?}: {times:?}");
+        }
+    }
+}
+
+/// The images after a coarse keyframe bring the details, also of a still screen.
+#[test]
+#[ignore = "hardware"]
+fn text_gets_sharp_after_a_keyframe() {
+    let (_turn, gpu) = primary_gpu();
+    let (still, original) = document(&gpu, FULL_HD);
+    let start = Instant::now();
+    for kind in KINDS {
+        for (mbps, wanted) in [(5, 24.0), (10, 32.0)] {
+            let cfg = EncoderConfig {
+                bitrate_bps: mbps * 1_000_000,
+                ..FULL_HD
+            };
+            let mut encoder = encoder(&gpu, cfg, kind);
+            let decoder = Decoder::new(FULL_HD);
+            let likeness: Vec<f64> = (0..60)
+                .map(|i| {
+                    let frame = at(&still, start + Duration::from_secs(1) * i / 60);
+                    let encoded = encoder.encode(&frame, false).unwrap().unwrap();
+                    decoder.likeness(&decoder.show(&encoded), &original)
+                })
+                .collect();
+            let [first, last] = [likeness[0], likeness[59]];
+            eprintln!("{kind:?}, {mbps} Mbps: {first:.0} dB, after 1 s {last:.0}");
+            assert!(first > 15.0 && last > wanted, "{kind:?}: {likeness:?}");
+        }
+    }
+}
+
+/// The encoder of Windows may ignore the bitrate for good once it is behind.
+#[test]
+#[ignore = "hardware"]
+fn a_keyframe_while_scrolling_does_not_break_the_bitrate() {
+    let (_turn, gpu) = primary_gpu();
+    let images = scrolling(&gpu, FULL_HD);
+    let start = Instant::now();
+    for kind in KINDS {
+        let cfg = EncoderConfig {
+            bitrate_bps: 2_000_000,
+            ..FULL_HD
+        };
+        let mut encoder = encoder(&gpu, cfg, kind);
+        let mut bytes = 0;
+        for i in 0..360 {
+            let frame = at(
+                &images[i as usize % 30],
+                start + Duration::from_secs(1) * i / 60,
+            );
+            let encoded = encoder.encode(&frame, i == 60).unwrap().unwrap();
+            if i >= 120 {
+                bytes += encoded.annex_b.len();
+            }
+        }
+        let bps = bytes * 8 / 4;
+        eprintln!("{kind:?}: {bps} b/s at 2 Mb/s");
+        assert!(bps < 3_000_000, "{kind:?}: {bps}");
     }
 }
 

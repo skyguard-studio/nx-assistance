@@ -8,6 +8,7 @@ mod convert;
 mod cursor;
 mod encode;
 mod gpu;
+mod rate;
 mod slot;
 
 use std::fmt;

@@ -17,6 +17,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{GUID, Interface};
 
+use crate::rate::{self, Pace};
 use crate::{Frame, Gpu, MediaError, Rotation};
 
 /// Longest time that `encode` waits for the driver.
@@ -74,12 +75,10 @@ pub struct Encoder {
     input: Input,
     device: Gpu,
     cfg: EncoderConfig,
-    /// The bitrate that `mft` works at, lower than that of `cfg` while a raise
-    /// waits for the next keyframe.
-    current_bitrate: u32,
-    replace_at_keyframe: bool,
     clock: SampleClock,
     keyframe_wanted: bool,
+    /// The quantizer of the last keyframe.
+    keyframe_qp: u32,
     /// The last SPS and PPS seen.
     parameter_sets: Option<Vec<u8>>,
     failed: Option<MediaError>,
@@ -117,10 +116,9 @@ impl Encoder {
             input,
             device: gpu.clone(),
             cfg,
-            current_bitrate: cfg.bitrate_bps,
-            replace_at_keyframe: false,
             clock: SampleClock::default(),
             keyframe_wanted: true,
+            keyframe_qp: rate::SHARPEST,
             parameter_sets: None,
             failed: None,
             _runtime: runtime,
@@ -137,10 +135,12 @@ impl Encoder {
     /// Encodes an image from `Converter`, on the same `Gpu` as this encoder.
     ///
     /// The first one is a keyframe, and later only those asked for: losing an
-    /// image needs one, and nothing else does.
+    /// image needs one, and nothing else does. A keyframe is as coarse as it has
+    /// to be to leave in 250 ms at the current bitrate, and the images after it
+    /// make it sharper, even if they are the same one again.
     ///
-    /// `None` means that the software encoder skipped it to keep to the bitrate;
-    /// from a hardware one, a skipped image is `EncoderStalled`. After any error
+    /// `None` means that the software encoder skipped it; from a hardware one, a
+    /// skipped image is `EncoderStalled`. After any error
     /// but `WrongFrame`, build a new `Encoder`.
     pub fn encode(
         &mut self,
@@ -152,7 +152,12 @@ impl Encoder {
         }
         self.check(nv12)?;
         self.keyframe_wanted |= force_keyframe;
-        let result = self.run(nv12).map_err(|e| {
+        let result = if self.keyframe_wanted {
+            self.encode_keyframe(nv12)
+        } else {
+            self.run(nv12)
+        };
+        let result = result.map_err(|e| {
             // A lost device shows up in many ways, a stalled encoder included.
             // SAFETY: no pointers involved.
             match unsafe { self.device.device.GetDeviceRemovedReason() } {
@@ -160,27 +165,55 @@ impl Encoder {
                 Err(_) => MediaError::DeviceLost,
             }
         });
+        if let (Input::System(system), Ok(Some(encoded))) = (&mut self.input, &result) {
+            system.pace.spend(system.qp, encoded.annex_b.len());
+        }
         // Its answer could still arrive and be taken for that of a later image.
         self.failed = result.as_ref().err().cloned();
         result
     }
 
-    /// Applies from the next image on, except for raising it on a software
-    /// encoder, which waits for the next keyframe.
+    /// Applies from the next image on.
     pub fn set_bitrate(&mut self, bps: u32) -> Result<(), MediaError> {
         if bps == 0 {
             return Err(MediaError::InvalidEncoderConfig);
         }
         self.cfg.bitrate_bps = bps;
-        // The encoder of Windows accepts a higher bitrate but never uses it, so
-        // it has to be replaced, and the new one begins with a keyframe.
-        self.replace_at_keyframe =
-            self.kind() == EncoderKind::Software && bps > self.current_bitrate;
-        if !self.replace_at_keyframe {
+        if self.kind() == EncoderKind::Hardware {
             self.mft.set(&CODECAPI_AVEncCommonMeanBitRate, bps)?;
-            self.current_bitrate = bps;
         }
         Ok(())
+    }
+
+    /// Repeats the keyframe, coarser each time, until it is small enough.
+    ///
+    /// The previous tries are not missed: nothing after a keyframe refers to
+    /// anything before it.
+    fn encode_keyframe(&mut self, frame: &Frame) -> Result<Option<EncodedFrame>, MediaError> {
+        let limit = rate::keyframe_limit(self.cfg.bitrate_bps);
+        let mut last_size = usize::MAX;
+        // Usually the same screen as the last time, but it may need less now.
+        self.keyframe_qp = (self.keyframe_qp - 2).max(rate::SHARPEST);
+        let encoded = loop {
+            self.keyframe_wanted = true;
+            if self.kind() == EncoderKind::Hardware {
+                // Not all of them can do it. Then the next try is not smaller.
+                let _ = self.mft.set(&CODECAPI_AVEncVideoMinQP, self.keyframe_qp);
+            }
+            let Some(encoded) = self.run(frame)? else {
+                break None;
+            };
+            let size = encoded.annex_b.len();
+            if size <= limit || size >= last_size || self.keyframe_qp == rate::COARSEST {
+                break Some(encoded);
+            }
+            last_size = size;
+            self.keyframe_qp = rate::coarser(self.keyframe_qp, size, limit);
+        };
+        if self.kind() == EncoderKind::Hardware {
+            let _ = self.mft.set(&CODECAPI_AVEncVideoMinQP, 0);
+        }
+        Ok(encoded)
     }
 
     fn check(&self, frame: &Frame) -> Result<(), MediaError> {
@@ -203,11 +236,6 @@ impl Encoder {
         let deadline = Instant::now() + PATIENCE;
         let time = self.clock.next(frame.captured_at);
         if self.keyframe_wanted {
-            if self.replace_at_keyframe {
-                (self.mft, self.input) = open_software(&self.device, &self.cfg)?;
-                self.current_bitrate = self.cfg.bitrate_bps;
-                self.replace_at_keyframe = false;
-            }
             self.mft.set(&CODECAPI_AVEncVideoForceKeyFrame, 1)?;
         }
         let buffer = match &mut self.input {
@@ -215,7 +243,17 @@ impl Encoder {
                 events.wait(METransformNeedInput, deadline)?;
                 video_buffer(&frame.texture)?
             }
-            Input::System(readback) => readback.buffer(&frame.texture, deadline)?,
+            Input::System(system) => {
+                let buffer = system.readback.buffer(&frame.texture, deadline)?;
+                let (now, bps) = (frame.captured_at, self.cfg.bitrate_bps);
+                let changed = system.readback.changed();
+                system.qp = system.pace.next(now, bps, changed);
+                if self.keyframe_wanted {
+                    system.qp = self.keyframe_qp;
+                }
+                self.mft.set_quantizer(system.qp)?;
+                buffer
+            }
         };
         // SAFETY: the sample and the buffer are owned interfaces.
         unsafe {
@@ -345,11 +383,21 @@ impl Mft {
         Ok(unsafe { self.codec.SetValue(property, &value) }?)
     }
 
-    fn configure(&self, cfg: &EncoderConfig) -> Result<(), MediaError> {
-        self.set(
-            &CODECAPI_AVEncCommonRateControlMode,
-            eAVEncCommonRateControlMode_CBR.0 as u32,
-        )?;
+    /// For the images from the next one on. The software encoder ignores it in
+    /// its very first image.
+    fn set_quantizer(&self, qp: u32) -> Result<(), MediaError> {
+        let qp = u64::from(qp);
+        // For I, P and B images.
+        let all = qp | qp << 16 | qp << 32;
+        self.set_variant(&CODECAPI_AVEncVideoEncodeQP, all.into())
+    }
+
+    fn configure(
+        &self,
+        cfg: &EncoderConfig,
+        mode: eAVEncCommonRateControlMode,
+    ) -> Result<(), MediaError> {
+        self.set(&CODECAPI_AVEncCommonRateControlMode, mode.0 as u32)?;
         self.set(&CODECAPI_AVEncCommonMeanBitRate, cfg.bitrate_bps)?;
         self.set_variant(&CODECAPI_AVLowLatencyMode, true.into())?;
         // Keyframes come only when `Encoder` asks: each one is as large as many
@@ -431,7 +479,15 @@ impl Mft {
 /// How the images reach the encoder.
 enum Input {
     Video(Events),
-    System(Readback),
+    System(System),
+}
+
+/// What the software encoder needs besides itself.
+struct System {
+    readback: Readback,
+    pace: Pace,
+    /// The quantizer of the image being encoded.
+    qp: u32,
 }
 
 /// Finds an encoder of the graphics card that owns the images.
@@ -504,7 +560,7 @@ fn activate_hardware(
             transform,
             _activated: Some(activate),
         };
-        mft.configure(cfg)?;
+        mft.configure(cfg, eAVEncCommonRateControlMode_CBR)?;
         let events = Events {
             generator: mft.transform.cast()?,
             pending: VecDeque::new(),
@@ -522,8 +578,16 @@ fn open_software(gpu: &Gpu, cfg: &EncoderConfig) -> Result<(Mft, Input), MediaEr
         transform,
         _activated: None,
     };
-    mft.configure(cfg)?;
-    Ok((mft, Input::System(Readback::new(gpu, cfg)?)))
+    // It can also keep to a bitrate, but badly: its first keyframe always takes
+    // the same bytes, no limit changes that, and after a few large images it may
+    // go on at 27 Mbps with 1 or 10 asked for. So `Pace` does it.
+    mft.configure(cfg, eAVEncCommonRateControlMode_Quality)?;
+    let system = System {
+        readback: Readback::new(gpu, cfg)?,
+        pace: Pace::new((cfg.width * cfg.height) as usize),
+        qp: rate::SHARPEST,
+    };
+    Ok((mft, Input::System(system)))
 }
 
 fn video_type(cfg: &EncoderConfig, subtype: &GUID) -> Result<IMFMediaType, MediaError> {
@@ -615,7 +679,12 @@ struct Readback {
     width: usize,
     /// Of both planes.
     rows: usize,
+    /// Some rows of the brightness of the last image, and of the one before.
+    seen: [Vec<u8>; 2],
 }
+
+/// One of every so many rows is compared with the previous image.
+const COMPARED_ROWS: usize = 8;
 
 impl Readback {
     fn new(gpu: &Gpu, cfg: &EncoderConfig) -> Result<Self, MediaError> {
@@ -641,11 +710,12 @@ impl Readback {
             staging: staging.expect("set on success"),
             width: cfg.width as usize,
             rows: cfg.height as usize * 3 / 2,
+            seen: [Vec::new(), Vec::new()],
         })
     }
 
     fn buffer(
-        &self,
+        &mut self,
         texture: &ID3D11Texture2D,
         deadline: Instant,
     ) -> Result<IMFMediaBuffer, MediaError> {
@@ -677,11 +747,31 @@ impl Readback {
                     .copy_from_nonoverlapping(from.add(row * mapped.RowPitch as usize), self.width);
             }
             context.Unmap(&self.staging, 0);
+            self.seen.swap(0, 1);
+            let seen = &mut self.seen[0];
+            seen.clear();
+            for row in (0..self.rows * 2 / 3).step_by(COMPARED_ROWS) {
+                let row = std::slice::from_raw_parts(to.add(row * self.width), self.width);
+                seen.extend_from_slice(row);
+            }
             buffer.Unlock()?;
             buffer.SetCurrentLength(len as u32)?;
             Ok(buffer)
         }
     }
+
+    /// How much of the last image is different from the one before.
+    fn changed(&self) -> f64 {
+        difference(&self.seen[0], &self.seen[1])
+    }
+}
+
+/// Share of the blocks of 16 pixels with a visible difference.
+fn difference(a: &[u8], b: &[u8]) -> f64 {
+    let blocks = a.chunks(16).zip(b.chunks(16));
+    let count = blocks.len().max(1);
+    let changed = blocks.filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 8));
+    changed.count() as f64 / count as f64
 }
 
 fn sample_bytes(sample: &IMFSample) -> Result<Vec<u8>, MediaError> {
@@ -828,6 +918,20 @@ mod tests {
         let encoded = [DELIMITER, DELTA, FILLER].concat();
         let result = finish(&encoded, &mut None, no_header);
         assert_eq!(result, Ok(([DELIMITER, DELTA].concat(), false)));
+    }
+
+    #[test]
+    fn difference_is_the_share_of_the_screen_that_changed() {
+        let before = vec![200; 1600];
+        let mut now = before.clone();
+        assert_eq!(difference(&now, &before), 0.0);
+        now[..400].fill(205);
+        assert_eq!(difference(&now, &before), 0.0);
+        // A thin letter in each block of a quarter.
+        now[..400].iter_mut().step_by(16).for_each(|p| *p = 20);
+        assert_eq!(difference(&now, &before), 0.25);
+        // There is nothing before the first image.
+        assert_eq!(difference(&now, &[]), 0.0);
     }
 
     /// Times of images captured at these microseconds.

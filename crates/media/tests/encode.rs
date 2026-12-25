@@ -393,7 +393,7 @@ fn forced_keyframe_is_immediate() {
 
 #[test]
 #[ignore = "hardware"]
-fn unrequested_keyframes_come_every_10_seconds() {
+fn no_keyframe_comes_unasked() {
     let (_turn, gpu) = primary_gpu();
     let cfg = EncoderConfig {
         fps: 30,
@@ -403,7 +403,7 @@ fn unrequested_keyframes_come_every_10_seconds() {
     let start = Instant::now();
     for kind in KINDS {
         let mut encoder = encoder(&gpu, cfg, kind);
-        // 40 ms apart, slower than configured: what counts is the time.
+        // 28 s, with images less often than configured.
         let keyframes: Vec<u32> = (0..700)
             .filter(|&i| {
                 let frame = at(
@@ -414,7 +414,7 @@ fn unrequested_keyframes_come_every_10_seconds() {
                 encoded.keyframe
             })
             .collect();
-        assert_eq!(keyframes, [0, 250, 500], "{kind:?}");
+        assert_eq!(keyframes, [0], "{kind:?}");
     }
 }
 

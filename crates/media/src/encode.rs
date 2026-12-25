@@ -23,7 +23,6 @@ use crate::{Frame, Gpu, MediaError, Rotation};
 const PATIENCE: Duration = Duration::from_secs(1);
 /// Wait between checks for an answer from the driver.
 const POLL: Duration = Duration::from_micros(200);
-const KEYFRAME_INTERVAL: Duration = Duration::from_secs(10);
 
 /// How far the time of an output may be from that of its image, in units of
 /// 100 ns. Video clocks run at 90 kHz: rounding to one of their ticks moves it
@@ -80,7 +79,6 @@ pub struct Encoder {
     current_bitrate: u32,
     replace_at_keyframe: bool,
     clock: SampleClock,
-    last_keyframe: Option<Instant>,
     keyframe_wanted: bool,
     /// The last SPS and PPS seen.
     parameter_sets: Option<Vec<u8>>,
@@ -122,7 +120,6 @@ impl Encoder {
             current_bitrate: cfg.bitrate_bps,
             replace_at_keyframe: false,
             clock: SampleClock::default(),
-            last_keyframe: None,
             keyframe_wanted: true,
             parameter_sets: None,
             failed: None,
@@ -139,6 +136,9 @@ impl Encoder {
 
     /// Encodes an image from `Converter`, on the same `Gpu` as this encoder.
     ///
+    /// The first one is a keyframe, and later only those asked for: losing an
+    /// image needs one, and nothing else does.
+    ///
     /// `None` means that the software encoder skipped it to keep to the bitrate;
     /// from a hardware one, a skipped image is `EncoderStalled`. After any error
     /// but `WrongFrame`, build a new `Encoder`.
@@ -151,10 +151,7 @@ impl Encoder {
             return Err(e.clone());
         }
         self.check(nv12)?;
-        self.keyframe_wanted |= force_keyframe
-            || self.last_keyframe.is_none_or(|last| {
-                nv12.captured_at.saturating_duration_since(last) >= KEYFRAME_INTERVAL
-            });
+        self.keyframe_wanted |= force_keyframe;
         let result = self.run(nv12).map_err(|e| {
             // A lost device shows up in many ways, a stalled encoder included.
             // SAFETY: no pointers involved.
@@ -253,7 +250,6 @@ impl Encoder {
             })?;
         if keyframe {
             self.keyframe_wanted = false;
-            self.last_keyframe = Some(frame.captured_at);
         }
         Ok(Some(EncodedFrame {
             annex_b,
@@ -356,9 +352,8 @@ impl Mft {
         )?;
         self.set(&CODECAPI_AVEncCommonMeanBitRate, cfg.bitrate_bps)?;
         self.set_variant(&CODECAPI_AVLowLatencyMode, true.into())?;
-        // `Encoder` asks for the keyframes, since only it knows the real time
-        // between images. Some encoders count all the images, also after one
-        // that was asked for, so this has to be far away: an hour of them.
+        // Keyframes come only when `Encoder` asks: each one is as large as many
+        // other images. There is no value for never, so this is an hour.
         self.set(&CODECAPI_AVEncMPVGOPSize, cfg.fps.saturating_mul(3600))?;
         // SAFETY: the types are owned interfaces.
         unsafe {

@@ -179,7 +179,7 @@ fn hardware_encode_p95_under_one_frame_at_60_fps()   // 1080p, 300 imágenes, en
 ```
 
 - [ ] **Paso 2:** `cargo test -p nx-media --test encode -- --ignored` → FAIL.
-- [ ] **Paso 3:** Implementar con el codificador MFT de Media Foundation: perfil Constrained Baseline, `AVLowLatencyMode` activo, CBR, sin imágenes B, keyframe solo a pedido o cada 10 s.
+- [ ] **Paso 3:** Implementar con el codificador MFT de Media Foundation: perfil Constrained Baseline, `AVLowLatencyMode` activo, CBR, sin imágenes B, keyframe solo al empezar, a pedido o al sustituir el codificador.
 - [ ] **Paso 4:** Repetir → PASS.
 - [ ] **Paso 5:** Commit `feat: codificación H.264 de baja latencia`.
 

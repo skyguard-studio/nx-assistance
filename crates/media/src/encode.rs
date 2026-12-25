@@ -140,8 +140,8 @@ impl Encoder {
     /// make it sharper, even if they are the same one again.
     ///
     /// `None` means that the software encoder skipped it; from a hardware one, a
-    /// skipped image is `EncoderStalled`. After any error
-    /// but `WrongFrame`, build a new `Encoder`.
+    /// skipped image is `EncoderStalled`. After any error but `WrongFrame`, build
+    /// a new `Encoder`.
     pub fn encode(
         &mut self,
         nv12: &Frame,
@@ -580,7 +580,7 @@ fn open_software(gpu: &Gpu, cfg: &EncoderConfig) -> Result<(Mft, Input), MediaEr
     };
     // It can also keep to a bitrate, but badly: its first keyframe always takes
     // the same bytes, no limit changes that, and after a few large images it may
-    // go on at 27 Mbps with 1 or 10 asked for. So `Pace` does it.
+    // go on at tens of Mbps with 2 asked for. So `Pace` does it.
     mft.configure(cfg, eAVEncCommonRateControlMode_Quality)?;
     let system = System {
         readback: Readback::new(gpu, cfg)?,

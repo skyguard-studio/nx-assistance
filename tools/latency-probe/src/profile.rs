@@ -85,6 +85,8 @@ impl Profile {
             loss_pct: self.loss_pct,
             rate_bps: None,
             loopback_only: true,
+            relay_only: false,
+            relay_ca: None,
         }
     }
 

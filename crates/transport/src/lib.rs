@@ -9,10 +9,12 @@
 //!
 //! Nothing here logs. `str0m` does, through `tracing`: below the `warn` level
 //! it includes session details, so no application may record that level for it.
+//! The same goes for `turn` and `stun`, through `log`.
 
 mod host;
 #[cfg(feature = "test-net")]
 mod impair;
+mod relay;
 mod socket;
 mod video;
 
@@ -21,6 +23,7 @@ use std::fmt;
 pub use host::HostPeer;
 #[cfg(feature = "test-net")]
 pub use impair::TestNet;
+pub use relay::allocate;
 pub use video::VideoSender;
 
 /// The data channels, which the technician opens.
@@ -53,6 +56,12 @@ impl Channel {
 #[derive(Clone, PartialEq, Eq)]
 pub enum HostEvent {
     /// The peer proved that it holds the key announced in its offer.
+    ///
+    /// `relayed` says whether the packets went through a relay at that moment,
+    /// this side's or one that the offer lists. This side cannot know of a
+    /// relay that the offer does not list, nor by which path the technician
+    /// answers, and there is no other event if the path changes later. The
+    /// offer is not checked: it is only for information.
     Connected {
         relayed: bool,
     },
@@ -106,6 +115,15 @@ pub enum TransportError {
     ChannelClosed,
     /// The network thread could not start.
     ThreadFailed,
+    /// None of the addresses of the relay is of a kind that can be used.
+    RelayUnsupported,
+    /// The relay did not answer in time, or its name is not known.
+    RelayUnreachable,
+    /// The relay did not prove who it is. It got no credentials.
+    RelayUntrusted,
+    /// The relay answered, but does not give the service: usually because the
+    /// credentials are wrong or have expired.
+    RelayRefused,
 }
 
 impl fmt::Display for TransportError {
@@ -120,13 +138,17 @@ impl fmt::Display for TransportError {
             Self::QueueFull => "too many messages waiting to be sent",
             Self::ChannelClosed => "channel closed",
             Self::ThreadFailed => "the network thread could not start",
+            Self::RelayUnsupported => "no relay address of a supported kind",
+            Self::RelayUnreachable => "the relay does not answer",
+            Self::RelayUntrusted => "the relay has no valid certificate",
+            Self::RelayRefused => "the relay refused the service",
         })
     }
 }
 
 impl std::error::Error for TransportError {}
 
-/// Cargo skips `tests/host.rs` without a word, so this says it.
+/// Cargo skips the files in `tests` without a word, so this says it.
 #[cfg(all(test, not(feature = "test-net")))]
 #[test]
 #[ignore = "the connection tests did not run: they need --features test-net"]

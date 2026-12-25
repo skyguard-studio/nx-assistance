@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -15,7 +16,7 @@ use str0m::channel::{ChannelData, ChannelId};
 use str0m::format::{Codec, PayloadParams};
 use str0m::media::Direction;
 use str0m::net::{Protocol, Receive};
-use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcError};
+use str0m::{Candidate, CandidateKind, Event, IceConnectionState, Input, Output, Rtc, RtcError};
 use tokio::sync::{Notify, oneshot};
 use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use windows::Win32::System::Threading::{
@@ -63,22 +64,28 @@ impl HostPeer {
     /// only if it holds the key announced in the offer, so the caller must have
     /// verified where the offer comes from.
     ///
-    /// The relay is not implemented yet, so `ice` has no effect.
+    /// `ice` are the relays, for when there is no direct path. If they do not
+    /// answer the session goes on without them, after 2 s at most.
     pub async fn accept(
         offer_sdp: &str,
-        _ice: &[IceServer],
+        ice: &[IceServer],
     ) -> Result<(Self, String), TransportError> {
-        Self::start(offer_sdp, Sockets::open()).await
+        let ice = ice.to_owned();
+        Self::start(offer_sdp, async move { Sockets::open(&ice).await }).await
     }
 
     /// Like `accept`, through a simulated network.
     #[cfg(feature = "test-net")]
     pub async fn accept_with(
         offer_sdp: &str,
-        _ice: &[IceServer],
+        ice: &[IceServer],
         net: crate::TestNet,
     ) -> Result<(Self, String), TransportError> {
-        Self::start(offer_sdp, Sockets::open_simulated(net)).await
+        let ice = ice.to_owned();
+        Self::start(offer_sdp, async move {
+            Sockets::open_simulated(&ice, net).await
+        })
+        .await
     }
 
     async fn start(
@@ -320,6 +327,24 @@ fn profile_rank(params: &PayloadParams) -> u8 {
     }
 }
 
+/// The addresses in relays that the technician says to have.
+fn relays_in(offer: &SdpOffer) -> Vec<SocketAddr> {
+    let sections = offer.media_lines.iter().flat_map(|m| m.ice_candidates());
+    offer
+        .session
+        .ice_candidates()
+        .chain(sections)
+        .filter(|candidate| candidate.kind() == CandidateKind::Relayed)
+        .map(Candidate::addr)
+        .collect()
+}
+
+/// Whether it goes by the chosen path. Those that look for paths are STUN, and
+/// go by all of them. RFC 7983 tells them apart by their first byte.
+fn has_contents(packet: &[u8]) -> bool {
+    packet.first().is_some_and(|first| *first >= 20)
+}
+
 /// Makes Windows' timers precise to 1 ms, not 15.6 ms, while it exists.
 struct PreciseTimers;
 
@@ -376,11 +401,18 @@ fn network_thread(
         return;
     };
     runtime.block_on(async {
-        let prepare = async {
+        let open = async {
             let offer = parse_offer(offer_sdp)?;
-            Connection::prepare(shared, offer, open_sockets.await?)
+            Ok((offer, open_sockets.await?))
         };
-        match prepare.await {
+        let (offer, mut sockets) = match open.await {
+            Ok(opened) => opened,
+            Err(e) => {
+                let _ = answer_tx.send(Err(e));
+                return;
+            }
+        };
+        match Connection::prepare(shared, offer, &mut sockets) {
             Ok((connection, answer)) => {
                 if answer_tx.send(Ok(answer)).is_ok() {
                     connection.run().await;
@@ -390,7 +422,10 @@ fn network_thread(
                 let _ = answer_tx.send(Err(e));
             }
         }
+        sockets.close().await;
     });
+    // Do not wait for what Windows may still be looking up for a relay.
+    runtime.shutdown_background();
 }
 
 /// Why the loop ends. Nothing in it can be repaired: a new offer is needed.
@@ -412,7 +447,12 @@ impl From<Overflow> for Finished {
 struct Connection<'a> {
     shared: &'a Shared,
     rtc: Rtc,
-    sockets: Sockets,
+    sockets: &'a mut Sockets,
+    /// Addresses in relays: this side's, and those that the offer says that
+    /// the technician has.
+    relays: Vec<SocketAddr>,
+    /// Between which addresses the last packet with contents went.
+    path: Option<(SocketAddr, SocketAddr)>,
     video: VideoTrack,
     /// Capacity that `rtc` looks for. It tries out up to twice as much.
     goal: Bitrate,
@@ -426,7 +466,7 @@ impl<'a> Connection<'a> {
     fn prepare(
         shared: &'a Shared,
         offer: SdpOffer,
-        sockets: Sockets,
+        sockets: &'a mut Sockets,
     ) -> Result<(Self, String), TransportError> {
         let now = Instant::now();
         let mut rtc = Rtc::builder()
@@ -441,6 +481,13 @@ impl<'a> Connection<'a> {
             if let Ok(candidate) = Candidate::host(address, "udp") {
                 rtc.add_local_candidate(candidate);
             }
+        }
+        let mut relays = relays_in(&offer);
+        if let Some((address, base)) = sockets.relay()
+            && let Ok(candidate) = Candidate::relayed(address, base, "udp")
+        {
+            rtc.add_local_candidate(candidate);
+            relays.push(address);
         }
         let answer = rtc
             .sdp_api()
@@ -467,6 +514,8 @@ impl<'a> Connection<'a> {
             shared,
             rtc,
             sockets,
+            relays,
+            path: None,
             video: VideoTrack::new(now, mid, pt, INITIAL_BITRATE),
             goal: INITIAL_BITRATE,
             channels: [None; Channel::ALL.len()],
@@ -535,7 +584,12 @@ impl<'a> Connection<'a> {
         loop {
             match self.rtc.poll_output()? {
                 Output::Timeout(at) => return Ok(at),
-                Output::Transmit(t) => self.sockets.send(t.source, t.destination, &t.contents),
+                Output::Transmit(t) => {
+                    if has_contents(&t.contents) {
+                        self.path = Some((t.source, t.destination));
+                    }
+                    self.sockets.send(t.source, t.destination, &t.contents);
+                }
                 Output::Event(event) => self.handle(event)?,
             }
         }
@@ -580,7 +634,10 @@ impl<'a> Connection<'a> {
             Event::Connected => {
                 self.connected = true;
                 self.heard_at = Instant::now();
-                self.emit(HostEvent::Connected { relayed: false })
+                let relayed = self.path.is_some_and(|(from, to)| {
+                    self.relays.contains(&from) || self.relays.contains(&to)
+                });
+                self.emit(HostEvent::Connected { relayed })
             }
             Event::Closed => Err(Finished),
             // Before connecting it only means that no pair works yet.

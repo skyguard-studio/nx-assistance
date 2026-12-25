@@ -1,7 +1,8 @@
-//! The UDP sockets under the connection, one for each local address.
+//! The paths under the connection: a UDP socket for each local address, and an
+//! address in a relay if there is one.
 //!
-//! Packets are told apart by their local address. The relay will be one more
-//! path here, with its own address.
+//! Packets are told apart by their local address, and that of the relay is one
+//! more.
 
 use std::future::poll_fn;
 use std::io;
@@ -9,13 +10,15 @@ use std::net::SocketAddr;
 use std::task::{Context, Poll};
 
 use if_addrs::{IfAddr, Interface};
+use nx_protocol::IceServer;
 use tokio::io::ReadBuf;
 use tokio::net::UdpSocket;
 
 use crate::TransportError;
+use crate::relay::{RelayPath, Trust, allocate_any};
 
 /// More than any packet that fits in an Ethernet frame.
-const LARGEST_PACKET: usize = 2048;
+pub(crate) const LARGEST_PACKET: usize = 2048;
 
 // What Windows reports about a single packet, sent or received. The socket
 // still works.
@@ -40,29 +43,47 @@ pub(crate) struct Datagram {
 
 pub(crate) struct Sockets {
     direct: Direct,
+    relay: Option<RelayPath>,
+    /// Whether to look at the relay first, so that neither hides the other.
+    relay_first: bool,
     #[cfg(feature = "test-net")]
     simulation: Simulation,
 }
 
 impl Sockets {
-    /// Binds a socket to every usable address of this PC.
-    pub(crate) async fn open() -> Result<Self, TransportError> {
+    /// Binds a socket to every usable address of this PC, and asks the relays
+    /// for one. The relay is only a backup: if it fails, there is none.
+    pub(crate) async fn open(ice: &[IceServer]) -> Result<Self, TransportError> {
         Ok(Self {
             direct: Direct::open(&local_addresses()?).await?,
+            relay: open_relay(ice, Trust::default()).await,
+            relay_first: false,
             #[cfg(feature = "test-net")]
             simulation: Simulation::new(crate::TestNet::default()),
         })
     }
 
     #[cfg(feature = "test-net")]
-    pub(crate) async fn open_simulated(net: crate::TestNet) -> Result<Self, TransportError> {
+    pub(crate) async fn open_simulated(
+        ice: &[IceServer],
+        net: crate::TestNet,
+    ) -> Result<Self, TransportError> {
         let addresses = if net.loopback_only {
             vec![SocketAddr::from(([127, 0, 0, 1], 0))]
         } else {
             local_addresses()?
         };
+        let mut direct = Direct::open(&addresses).await?;
+        if net.relay_only {
+            direct.sockets.clear();
+        }
+        let trust = Trust {
+            authority: net.relay_ca,
+        };
         Ok(Self {
-            direct: Direct::open(&addresses).await?,
+            direct,
+            relay: open_relay(ice, trust).await,
+            relay_first: false,
             simulation: Simulation::new(net),
         })
     }
@@ -71,19 +92,79 @@ impl Sockets {
         self.direct.sockets.iter().map(|(address, _)| *address)
     }
 
+    /// The address in the relay, and that of this PC that it is reached from.
+    pub(crate) fn relay(&self) -> Option<(SocketAddr, SocketAddr)> {
+        self.relay.as_ref().map(|relay| (relay.address, relay.base))
+    }
+
     /// Sends now or not at all: if Windows has no room, the packet is lost, as
     /// it could be anywhere else on its way.
     #[cfg(not(feature = "test-net"))]
     pub(crate) fn send(&mut self, source: SocketAddr, to: SocketAddr, contents: &[u8]) {
-        self.direct.send(source, to, contents);
+        self.send_real(source, to, contents);
     }
 
-    /// The next arrival, or `None` if no socket works any more. No packet is
+    /// The next arrival, or `None` if no path works any more. No packet is
     /// lost if the future is dropped.
     #[cfg(not(feature = "test-net"))]
     pub(crate) async fn receive(&mut self) -> Option<Arrival> {
-        poll_fn(|cx| self.direct.poll_receive(cx)).await
+        poll_fn(|cx| self.poll_receive(cx)).await
     }
+
+    /// Closes everything, and tells the relay so.
+    pub(crate) async fn close(mut self) {
+        #[cfg(feature = "test-net")]
+        self.send_simulated();
+        if let Some(relay) = self.relay.take() {
+            relay.close().await;
+        }
+    }
+
+    fn send_real(&self, source: SocketAddr, to: SocketAddr, contents: &[u8]) {
+        match &self.relay {
+            Some(relay) if relay.address == source => relay.send(to, contents),
+            _ => self.direct.send(source, to, contents),
+        }
+    }
+
+    fn poll_receive(&mut self, cx: &mut Context<'_>) -> Poll<Option<Arrival>> {
+        if self.relay_first
+            && let Poll::Ready(packet) = self.poll_relay(cx)
+        {
+            self.relay_first = false;
+            return Poll::Ready(Some(Arrival::Packet(packet)));
+        }
+        let direct = self.direct.poll_receive(cx);
+        if let Poll::Ready(Some(_)) = direct {
+            self.relay_first = true;
+            return direct;
+        }
+        if let Poll::Ready(packet) = self.poll_relay(cx) {
+            return Poll::Ready(Some(Arrival::Packet(packet)));
+        }
+        if self.relay.is_some() {
+            return Poll::Pending;
+        }
+        direct
+    }
+
+    fn poll_relay(&mut self, cx: &mut Context<'_>) -> Poll<Datagram> {
+        let Some(relay) = &mut self.relay else {
+            return Poll::Pending;
+        };
+        match relay.poll_receive(cx) {
+            Poll::Ready(Some(packet)) => Poll::Ready(packet),
+            Poll::Ready(None) => {
+                self.relay = None;
+                Poll::Pending
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+async fn open_relay(ice: &[IceServer], trust: Trust) -> Option<RelayPath> {
+    RelayPath::new(allocate_any(ice, trust).await.ok()?)
 }
 
 struct Direct {
@@ -160,7 +241,7 @@ async fn bind(address: SocketAddr) -> io::Result<(SocketAddr, UdpSocket)> {
     Ok((socket.local_addr()?, socket))
 }
 
-fn is_about_one_packet(e: &io::Error) -> bool {
+pub(crate) fn is_about_one_packet(e: &io::Error) -> bool {
     matches!(
         e.raw_os_error(),
         Some(WSAEMSGSIZE | WSAENETRESET | WSAECONNRESET)
@@ -244,7 +325,7 @@ impl Sockets {
             };
             tokio::select! {
                 biased;
-                packet = poll_fn(|cx| self.direct.poll_receive(cx)) => {
+                packet = poll_fn(|cx| self.poll_receive(cx)) => {
                     let Arrival::Packet(packet) = packet? else {
                         return Some(Arrival::Discarded);
                     };
@@ -259,17 +340,15 @@ impl Sockets {
 
     fn send_arrived(&mut self, now: std::time::Instant) {
         while let Some(packet) = self.simulation.upstream.pop_arrived(now) {
-            self.direct.send(packet.source, packet.to, &packet.contents);
+            self.send_real(packet.source, packet.to, &packet.contents);
         }
     }
-}
 
-/// What the simulated network still holds would otherwise vanish on closing.
-#[cfg(feature = "test-net")]
-impl Drop for Sockets {
-    fn drop(&mut self) {
-        for packet in self.simulation.upstream.drain() {
-            self.direct.send(packet.source, packet.to, &packet.contents);
+    /// Sends what the simulated network still holds.
+    fn send_simulated(&mut self) {
+        let held: Vec<_> = self.simulation.upstream.drain().collect();
+        for packet in held {
+            self.send_real(packet.source, packet.to, &packet.contents);
         }
     }
 }

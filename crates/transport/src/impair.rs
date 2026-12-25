@@ -21,6 +21,10 @@ pub struct TestNet {
     pub rate_bps: Option<u32>,
     /// Use only 127.0.0.1, so that Windows does not ask about the firewall.
     pub loopback_only: bool,
+    /// Offer no address but the relay's, as if none of the others worked.
+    pub relay_only: bool,
+    /// A certificate authority, in DER, to trust for the relay as well.
+    pub relay_ca: Option<&'static [u8]>,
 }
 
 /// One direction of the simulated network.

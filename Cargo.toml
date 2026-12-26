@@ -4,6 +4,7 @@ members = [
     "apps/technician/src-tauri",
     "crates/media",
     "crates/protocol",
+    "crates/server",
     "crates/transport",
     "crates/trust",
     "tools/latency-probe",

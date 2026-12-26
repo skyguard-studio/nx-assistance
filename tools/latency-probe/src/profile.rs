@@ -12,6 +12,8 @@ pub struct Profile {
     pub encoder: EncoderKind,
     pub delay_ms: u32,
     pub loss_pct: f32,
+    /// Capacity of the network. `None` for as much as there is.
+    pub rate_bps: Option<u32>,
     /// Something moves on the screen all the time, so that the video runs at
     /// the rate of the monitor.
     pub moving: bool,
@@ -24,11 +26,12 @@ const LAN: Profile = Profile {
     encoder: EncoderKind::Hardware,
     delay_ms: 0,
     loss_pct: 0.0,
+    rate_bps: None,
     moving: true,
     colours: false,
 };
 
-pub const PROFILES: [Profile; 6] = [
+pub const PROFILES: [Profile; 7] = [
     LAN,
     Profile {
         name: "internet",
@@ -39,6 +42,12 @@ pub const PROFILES: [Profile; 6] = [
         name: "loss",
         delay_ms: 20,
         loss_pct: 2.0,
+        ..LAN
+    },
+    Profile {
+        name: "slow",
+        delay_ms: 40,
+        rate_bps: Some(1_500_000),
         ..LAN
     },
     Profile {
@@ -83,7 +92,7 @@ impl Profile {
         TestNet {
             delay_ms: self.delay_ms,
             loss_pct: self.loss_pct,
-            rate_bps: None,
+            rate_bps: self.rate_bps,
             loopback_only: true,
             relay_only: false,
             relay_ca: None,

@@ -286,6 +286,24 @@ async fn whoever_has_another_key_ends_with_security() {
     session.agent.new_code().await;
 }
 
+/// The same attack, noticed at the same time as the end of the screen.
+#[tokio::test(start_paused = true)]
+async fn another_key_is_not_hidden_by_a_screen_that_fails() {
+    let _frozen = freeze();
+    let server = RealServer::start().await;
+    let agent = Agent::with(server.address(), Scene::FailsWhileWaiting, LOOPBACK);
+    let (mut session, answer) = Session::accepted(server, agent, true).await;
+    let mut impostor = Media::impostor(&session.media.offer).await;
+    // The server has just spoken, so it is the turn of the screen.
+    session.technician.wire.send(&ToServer::Leave).await;
+    session.agent.silent().await;
+    session.agent.screen.broken.store(true, Ordering::Relaxed);
+    hold_until_the_screens_end(std::slice::from_ref(&session));
+    impostor.connect(&answer);
+    hold_until_disconnected(&answer);
+    assert_eq!(session.agent.ended().await, EndReason::Security);
+}
+
 // --- What a session survives -------------------------------------------------
 
 #[tokio::test(start_paused = true)]

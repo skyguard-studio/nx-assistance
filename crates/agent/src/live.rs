@@ -296,12 +296,16 @@ impl Session<'_> {
             News::Screen(None) => {
                 // If it failed right after connecting, the news of that may
                 // still be waiting. The person must know that somebody was
-                // there.
+                // there, or that somebody else tried to be.
                 while !self.connected
                     && let Some(Some(event)) = self.peer.next_event().now_or_never()
                 {
-                    if matches!(event, HostEvent::Connected { .. }) {
-                        self.start().await?;
+                    match event {
+                        HostEvent::Connected { .. } => self.start().await?,
+                        HostEvent::Disconnected(Ending::WrongKey) => {
+                            return Err(EndReason::Security);
+                        }
+                        _ => {}
                     }
                 }
                 Err(EndReason::ScreenUnavailable)

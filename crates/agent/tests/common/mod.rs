@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self as blocking, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use nx_agent::*;
@@ -415,6 +415,8 @@ impl<F: FnMut(&InputEvent) + Send> InputSink for Reacting<F> {
 pub enum Scene {
     Works,
     FailsAtStart,
+    /// It fails once it is broken, although nobody is connected yet.
+    FailsWhileWaiting,
     FailsLater,
     StopsByItself,
     Panics,
@@ -452,6 +454,13 @@ impl FakeScreen {
     fn play(&self, link: &VideoLink) -> Result<(), MediaError> {
         if self.scene == Scene::FailsAtStart {
             return Err(MediaError::NoPrimaryMonitor);
+        }
+        if self.scene == Scene::FailsWhileWaiting {
+            let since = Instant::now();
+            while !self.broken.load(Ordering::Relaxed) && since.elapsed() < PATIENCE {
+                thread::sleep(Duration::from_millis(1));
+            }
+            return Err(MediaError::DeviceLost);
         }
         let mut keyframe = true;
         let mut index = 0;
@@ -887,10 +896,26 @@ pub async fn session_with_fake(server: &FakeServer) -> (Agent, Wire, SecureChann
 /// have ended. Then they find out everything at the same time, and may look at
 /// it in any order: hence several.
 pub fn hold_until_the_screens_end(sessions: &[Session]) {
-    let since = std::time::Instant::now();
     let over = |session: &Session| session.agent.screen.ended.load(Ordering::Relaxed) == 1;
-    while !sessions.iter().all(over) {
-        assert!(since.elapsed() < PATIENCE / 2, "the screens do not end");
+    hold_until("the screens end", || sessions.iter().all(over));
+}
+
+/// Holds the sessions until the one of that answer has no connection any more.
+/// It finds that out afterwards, together with whatever else has happened.
+pub fn hold_until_disconnected(answer: &str) {
+    let candidate = answer.lines().find(|line| line.starts_with("a=candidate:"));
+    let port = candidate.and_then(|line| line.split(' ').nth(5));
+    let port: u16 = port.expect("an address").parse().unwrap();
+    // It is free again once the connection has let go of it.
+    let is_free = || std::net::UdpSocket::bind(("127.0.0.1", port)).is_ok();
+    assert!(!is_free(), "not the port of the connection");
+    hold_until("the connection ends", is_free);
+}
+
+fn hold_until(what: &str, mut so: impl FnMut() -> bool) {
+    let since = Instant::now();
+    while !so() {
+        assert!(since.elapsed() < PATIENCE / 2, "never so: {what}");
         thread::sleep(Duration::from_millis(10));
     }
     thread::sleep(Duration::from_millis(100));

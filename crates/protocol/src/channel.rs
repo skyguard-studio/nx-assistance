@@ -9,6 +9,9 @@ use crate::base64_bytes;
 
 /// Largest cursor width or height; keeps a shape within `MAX_CHANNEL_BYTES`.
 pub const MAX_CURSOR_SIDE: u16 = 48;
+/// How many shapes of the cursor the technician keeps, each in its slot, so that
+/// those of an animated one travel only once.
+pub const CURSOR_SLOTS: u8 = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -70,17 +73,20 @@ impl fmt::Debug for InputEvent {
     rename_all_fields = "camelCase"
 )]
 pub enum ControlMessage {
+    /// With the last shape that came for that slot.
     Cursor {
         x: u16,
         y: u16,
         visible: bool,
-        shape_id: u32,
+        #[serde(deserialize_with = "slot")]
+        slot: u8,
     },
-    /// RGBA pixels, at most `MAX_CURSOR_SIDE` on each side. Decoding rejects
-    /// any other size.
+    /// What that slot has from now on, whatever it had. RGBA pixels, from 1 to
+    /// `MAX_CURSOR_SIDE` on each side, with the hot spot on one of them. Decoding
+    /// rejects anything else, and slots from `CURSOR_SLOTS` on.
     #[serde(deserialize_with = "cursor_shape")]
     CursorShape {
-        id: u32,
+        slot: u8,
         w: u16,
         h: u16,
         hot_x: u16,
@@ -111,15 +117,13 @@ pub enum ControlMessage {
 impl fmt::Debug for ControlMessage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Cursor {
-                visible, shape_id, ..
-            } => f
+            Self::Cursor { visible, slot, .. } => f
                 .debug_struct("Cursor")
                 .field("visible", visible)
-                .field("shape_id", shape_id)
+                .field("slot", slot)
                 .finish_non_exhaustive(),
             Self::CursorShape {
-                id,
+                slot,
                 w,
                 h,
                 hot_x,
@@ -127,7 +131,7 @@ impl fmt::Debug for ControlMessage {
                 rgba,
             } => f
                 .debug_struct("CursorShape")
-                .field("id", id)
+                .field("slot", slot)
                 .field("w", w)
                 .field("h", h)
                 .field("hot_x", hot_x)
@@ -171,13 +175,22 @@ pub enum EndReason {
     InputUnavailable,
 }
 
-type CursorShapeFields = (u32, u16, u16, u16, u16, Vec<u8>);
+fn slot<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    let slot = u8::deserialize(d)?;
+    if slot >= CURSOR_SLOTS {
+        return Err(D::Error::custom("no such cursor slot"));
+    }
+    Ok(slot)
+}
+
+type CursorShapeFields = (u8, u16, u16, u16, u16, Vec<u8>);
 
 fn cursor_shape<'de, D: Deserializer<'de>>(d: D) -> Result<CursorShapeFields, D::Error> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Shape {
-        id: u32,
+        #[serde(deserialize_with = "slot")]
+        slot: u8,
         w: u16,
         h: u16,
         hot_x: u16,
@@ -190,10 +203,14 @@ fn cursor_shape<'de, D: Deserializer<'de>>(d: D) -> Result<CursorShapeFields, D:
     if s.w > MAX_CURSOR_SIDE || s.h > MAX_CURSOR_SIDE {
         return Err(D::Error::custom("cursor shape too large"));
     }
+    // Neither can it be empty.
+    if s.hot_x >= s.w || s.hot_y >= s.h {
+        return Err(D::Error::custom("cursor hot spot outside of its shape"));
+    }
     if s.rgba.len() != usize::from(s.w) * usize::from(s.h) * 4 {
         return Err(D::Error::custom("cursor pixels do not match its size"));
     }
-    Ok((s.id, s.w, s.h, s.hot_x, s.hot_y, s.rgba))
+    Ok((s.slot, s.w, s.h, s.hot_x, s.hot_y, s.rgba))
 }
 
 mod protected_field {

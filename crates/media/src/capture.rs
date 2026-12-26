@@ -30,7 +30,8 @@ const GIVE_UP: Duration = Duration::from_secs(5);
 pub enum CaptureEvent {
     Frame(Frame),
     /// `ControlMessage::Cursor` or `ControlMessage::CursorShape`. The position
-    /// is that of the hot spot, and a new shape comes before its first use.
+    /// is that of the hot spot. A shape comes before its first use, and again
+    /// only if meanwhile its slot has had another one.
     Cursor(ControlMessage),
     /// Windows is showing a screen that this process may not capture.
     Protected(bool),
@@ -256,7 +257,7 @@ impl Desktop for Duplicator {
         let reshaped = shape.is_some();
         if let Some((hot_spot, shape)) = shape {
             let message = self.cursor.reshaped((hot_spot.x, hot_spot.y), shape);
-            events.push_back(CaptureEvent::Cursor(message));
+            events.extend(message.map(CaptureEvent::Cursor));
         }
         let moved = update.info.LastMouseUpdateTime != 0;
         if moved {

@@ -9,7 +9,9 @@ use tokio::sync::Notify;
 /// Holds the last message of each kind until the session takes it.
 ///
 /// Only the last of each matters, so the screen never has to wait for the
-/// session, nothing piles up, and nothing that matters is ever lost.
+/// session, nothing piles up, and nothing that matters is ever lost. Whoever
+/// puts a shape that takes the place of another one gets that one back, since
+/// each belongs in its own slot.
 #[derive(Default)]
 pub(crate) struct Board {
     state: Mutex<State>,
@@ -20,6 +22,9 @@ pub(crate) struct Board {
 struct State {
     /// By `kind`, which is also the order in which they leave.
     messages: [Option<ControlMessage>; 5],
+    /// A shape that was on its way, and there was no room for it. It goes first,
+    /// even if there is a newer one: there may be positions that count on it.
+    shape_on_its_way: Option<ControlMessage>,
     /// Nobody will add anything else.
     over: bool,
 }
@@ -46,17 +51,19 @@ impl Board {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Takes the place of the last one of its kind.
-    pub fn put(&self, message: ControlMessage) {
-        let Some(kind) = kind(&message) else { return };
+    /// Takes the place of the last one of its kind. If that was a shape, which
+    /// now will never leave, it returns it.
+    pub fn put(&self, message: ControlMessage) -> Option<ControlMessage> {
+        let kind = kind(&message)?;
         let mut state = self.state();
         if kind == SHAPE {
             // It is of the shape before, and another one comes right after.
             state.messages[POSITION] = None;
         }
-        state.messages[kind] = Some(message);
+        let before = state.messages[kind].replace(message);
         drop(state);
         self.added.notify_one();
+        before.filter(|_| kind == SHAPE)
     }
 
     /// Sends one that was taken. `false` if there was no room for it, and then
@@ -79,8 +86,17 @@ impl Board {
         let Some(kind) = kind(&message) else { return };
         let mut state = self.state();
         let outdated = kind == POSITION && state.messages[SHAPE].is_some();
-        if !outdated && state.messages[kind].is_none() {
-            state.messages[kind] = Some(message);
+        let State {
+            messages,
+            shape_on_its_way,
+            ..
+        } = &mut *state;
+        let place = match kind {
+            SHAPE => shape_on_its_way,
+            _ => &mut messages[kind],
+        };
+        if !outdated && place.is_none() {
+            *place = Some(message);
             drop(state);
             self.added.notify_one();
         }
@@ -94,6 +110,9 @@ impl Board {
                 let mut state = self.state();
                 if state.over {
                     return None;
+                }
+                if let Some(shape) = state.shape_on_its_way.take() {
+                    return Some(shape);
                 }
                 if let Some(message) = state.messages.iter_mut().find_map(Option::take) {
                     return Some(message);
@@ -121,9 +140,9 @@ mod tests {
 
     use super::*;
 
-    fn shape(id: u32) -> ControlMessage {
+    fn shape(slot: u8) -> ControlMessage {
         ControlMessage::CursorShape {
-            id,
+            slot,
             w: 1,
             h: 1,
             hot_x: 0,
@@ -132,12 +151,12 @@ mod tests {
         }
     }
 
-    fn position(shape_id: u32, x: u16) -> ControlMessage {
+    fn position(slot: u8, x: u16) -> ControlMessage {
         ControlMessage::Cursor {
             x,
             y: 0,
             visible: true,
-            shape_id,
+            slot,
         }
     }
 
@@ -164,9 +183,9 @@ mod tests {
             board.put(stats(i as u8));
             board.put(position(1, i));
             board.put(ControlMessage::ScreenProtected(i % 2 == 1));
-            board.put(ControlMessage::InputRefused {
-                refused: i % 2 == 1,
-            });
+            let refused = i % 2 == 1;
+            let before = board.put(ControlMessage::InputRefused { refused });
+            assert_eq!(before, None);
         }
         let last = [REFUSED, PROTECTED, position(1, 999), stats(231)];
         assert_eq!(taken(&board), last);
@@ -186,12 +205,30 @@ mod tests {
     }
 
     #[test]
+    fn a_shape_that_will_not_leave_comes_back() {
+        let board = Board::default();
+        assert_eq!(board.put(shape(1)), None);
+        assert_eq!(board.put(shape(2)), Some(shape(1)));
+        assert_eq!(taken(&board), [shape(2)]);
+        // Neither did one that has left, nor one that is on its way.
+        assert_eq!(board.put(shape(3)), None);
+        let sending = board.next().now_or_never().flatten().unwrap();
+        assert_eq!(board.put(shape(4)), None);
+        board.put(position(3, 5));
+        assert!(!board.send(sending, |_| Err(TransportError::QueueFull)));
+        assert_eq!(board.put(shape(5)), Some(shape(4)));
+        board.put(position(3, 6));
+        // Whoever put them counts on the third one.
+        assert_eq!(taken(&board), [shape(3), shape(5), position(3, 6)]);
+    }
+
+    #[test]
     fn what_could_not_be_sent_waits_unless_it_is_outdated() {
         let board = Board::default();
         for message in [PROTECTED, stats(1), position(1, 5), shape(1), REFUSED] {
             board.put_back(message);
         }
-        let all = [REFUSED, shape(1), PROTECTED, position(1, 5), stats(1)];
+        let all = [shape(1), REFUSED, PROTECTED, position(1, 5), stats(1)];
         assert_eq!(taken(&board), all);
         board.put(shape(2));
         board.put(ControlMessage::ScreenProtected(false));
@@ -201,7 +238,8 @@ mod tests {
             board.put_back(message);
         }
         let shown = ControlMessage::ScreenProtected(false);
-        assert_eq!(taken(&board), [accepted, shape(2), shown, stats(1)]);
+        let left = [shape(1), accepted, shape(2), shown, stats(1)];
+        assert_eq!(taken(&board), left);
     }
 
     #[test]
@@ -233,7 +271,7 @@ mod tests {
 
     #[test]
     fn whoever_waits_hears_of_it() {
-        let put = |board: &Board| board.put(PROTECTED);
+        let put = |board: &Board| assert_eq!(board.put(PROTECTED), None);
         let put_back = |board: &Board| board.put_back(PROTECTED);
         for act in [put, put_back, Board::finish] {
             let board = Board::default();

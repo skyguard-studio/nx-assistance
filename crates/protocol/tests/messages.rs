@@ -8,11 +8,11 @@ use serde::de::DeserializeOwned;
 
 fn cursor_shape(w: u16, h: u16) -> ControlMessage {
     ControlMessage::CursorShape {
-        id: u32::MAX,
+        slot: CURSOR_SLOTS - 1,
         w,
         h,
-        hot_x: u16::MAX,
-        hot_y: u16::MAX,
+        hot_x: w.saturating_sub(1),
+        hot_y: h.saturating_sub(1),
         rgba: vec![0xff; usize::from(w) * usize::from(h) * 4],
     }
 }
@@ -123,7 +123,7 @@ fn round_trips_every_variant() {
             x: 1,
             y: 2,
             visible: false,
-            shape_id: 3,
+            slot: CURSOR_SLOTS - 1,
         },
         cursor_shape(32, 16),
         ControlMessage::ScreenProtected(true),
@@ -184,11 +184,20 @@ fn wire_format_is_tagged_camel_case_with_base64() {
         serde_json::json!({"sdp": "v=0 fingerprint", "permissions": {"view": true, "control": false}})
     );
     assert_eq!(
-        json(&cursor_shape(1, 1)),
+        json(&cursor_shape(1, 2)),
         serde_json::json!({
-            "type": "cursorShape", "id": u32::MAX, "w": 1, "h": 1,
-            "hotX": u16::MAX, "hotY": u16::MAX, "rgba": "/////w=="
+            "type": "cursorShape", "slot": 63, "w": 1, "h": 2,
+            "hotX": 0, "hotY": 1, "rgba": "//////////8="
         })
+    );
+    assert_eq!(
+        json(&ControlMessage::Cursor {
+            x: 1,
+            y: u16::MAX,
+            visible: true,
+            slot: 5
+        }),
+        serde_json::json!({"type": "cursor", "x": 1, "y": 65535, "visible": true, "slot": 5})
     );
 }
 
@@ -256,32 +265,50 @@ fn largest_cursor_fits() {
 
 #[test]
 fn rejects_invalid_cursor_shapes() {
-    let short_by_one = ControlMessage::CursorShape {
-        id: 1,
+    // Of 2 x 2.
+    let shape = |slot, (hot_x, hot_y), bytes| ControlMessage::CursorShape {
+        slot,
         w: 2,
         h: 2,
-        hot_x: 0,
-        hot_y: 0,
-        rgba: vec![0; 15],
+        hot_x,
+        hot_y,
+        rgba: vec![0; bytes],
     };
-    let long_by_one = ControlMessage::CursorShape {
-        id: 1,
-        w: 2,
-        h: 2,
-        hot_x: 0,
-        hot_y: 0,
-        rgba: vec![0; 17],
-    };
+    let good = shape(CURSOR_SLOTS - 1, (1, 1), 16);
+    assert_eq!(decode_channel(&encode(&good)), Ok(good));
     for bad in [
         cursor_shape(49, 1),
         cursor_shape(1, 49),
-        short_by_one,
-        long_by_one,
+        cursor_shape(0, 0),
+        cursor_shape(0, 1),
+        cursor_shape(1, 0),
+        shape(0, (0, 0), 15),
+        shape(0, (0, 0), 17),
+        shape(0, (2, 0), 16),
+        shape(0, (0, 2), 16),
+        shape(0, (u16::MAX, u16::MAX), 16),
+        shape(CURSOR_SLOTS, (0, 0), 16),
+        shape(u8::MAX, (0, 0), 16),
     ] {
         assert_eq!(
             decode_channel::<ControlMessage>(&encode(&bad)),
             Err(DecodeError::Malformed),
             "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn rejects_slots_that_nobody_keeps() {
+    let position = |slot: u32| {
+        format!(r#"{{"type":"cursor","x":0,"y":0,"visible":true,"slot":{slot}}}"#).into_bytes()
+    };
+    assert!(decode_channel::<ControlMessage>(&position(63)).is_ok());
+    for slot in [64, 255, 256, u32::MAX] {
+        assert_eq!(
+            decode_channel::<ControlMessage>(&position(slot)),
+            Err(DecodeError::Malformed),
+            "{slot}"
         );
     }
 }
@@ -410,7 +437,7 @@ fn debug_never_shows_positions() {
             x: 4660,
             y: 4661,
             visible: true,
-            shape_id: 7,
+            slot: 7,
         }),
     ] {
         assert!(!text.contains("466"), "{text}");
@@ -423,7 +450,7 @@ fn debug_shows_only_the_length_of_pixels_and_payloads() {
     let bytes = vec![171; 16];
     for text in [
         shown(&ControlMessage::CursorShape {
-            id: 1,
+            slot: 1,
             w: 2,
             h: 2,
             hot_x: 0,

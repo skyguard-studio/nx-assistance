@@ -464,9 +464,9 @@ Antes, por hardware, eran 24, 28, 90 y 233 imágenes. Cada parpadeo cuesta de 21
 | Formas de 32 × 32 | 12,7 / 14,5 | 47 |
 | Formas de 48 × 48 | 11,0 / 12,8 | 33 |
 
-Antes, con las de 48 × 48, la última posición llegaba 5,9 s tarde; ahora no se retrasa. Con imágenes que se ajustan al bitrate, como hace el codificador, son 57 por segundo, y a 3 Mbps, 59. Cada forma de 48 × 48 ocupa la conexión unos 74 ms a 1 Mbps, y mientras dura la animación la estimación de la red baja de unos 840 kbps a entre 300 y 600.
+Antes, con las de 48 × 48, la última posición llegaba 5,9 s tarde; ahora no se retrasa. Con imágenes que se ajustan al bitrate, como hace el codificador, son 57 por segundo, y a 3 Mbps, 59. Cada forma de 48 × 48 ocupa la conexión unos 99 ms a 1 Mbps (viaja en base64, un tercio más que sus píxeles), y mientras dura la animación la estimación de la red baja de unos 840 kbps a entre 300 y 600.
 
-En una sesión entera, con el servidor y un técnico de prueba por 127.0.0.1 y una ventana propia con texto sobre toda la pantalla, la última imagen llegó de 1,7 a 2,4 s después de conectar (cuatro veces). Tarda más porque empieza a 3,2 Mbps y no a 10.
+En una sesión entera, con el servidor y un técnico de prueba por 127.0.0.1 y una ventana propia con texto sobre toda la pantalla, la última imagen salió a los 2,6 s de conectar. Tarda más porque empieza a 3,2 Mbps y no a 10.
 
 ### Procesador del lado del cliente
 

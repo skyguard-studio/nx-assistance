@@ -1,6 +1,7 @@
 //! These tests need a real monitor and GPU. Pixels are read back only to check
 //! them in memory; they are never written anywhere.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -294,25 +295,27 @@ fn cursor_matches_the_system_pointer() {
         p
     };
     let mut capturer = Capturer::new(&gpu).unwrap();
-    let (mut shape, mut cursor) = (None, None);
+    let (mut shapes, mut cursor) = (HashSet::new(), None);
     let mut last_seen = pointer();
     let mut still_since = Instant::now();
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(20) {
         match capturer.next(Duration::from_millis(20)).unwrap() {
-            CaptureEvent::Cursor(ControlMessage::CursorShape { id, w, h, rgba, .. }) => {
+            CaptureEvent::Cursor(ControlMessage::CursorShape {
+                slot, w, h, rgba, ..
+            }) => {
                 assert!((1..=MAX_CURSOR_SIDE).contains(&w));
                 assert!((1..=MAX_CURSOR_SIDE).contains(&h));
                 assert_eq!(rgba.len(), usize::from(w) * usize::from(h) * 4);
                 assert!(rgba.chunks(4).any(|p| p[3] != 0), "shape is invisible");
-                shape = Some(id);
+                shapes.insert(slot);
             }
             CaptureEvent::Cursor(ControlMessage::Cursor {
                 x,
                 y,
                 visible,
-                shape_id,
-            }) => cursor = Some((x, y, visible, shape_id)),
+                slot,
+            }) => cursor = Some((x, y, visible, slot)),
             _ => {}
         }
         // Someone may be moving the mouse: compare once it has been still for
@@ -325,12 +328,12 @@ fn cursor_matches_the_system_pointer() {
         if still_since.elapsed() < Duration::from_millis(200) {
             continue;
         }
-        let (x, y, visible, shape_id) = cursor.expect("no cursor position");
+        let (x, y, visible, slot) = cursor.expect("no cursor position");
         if !visible {
             eprintln!("the pointer is hidden: position not checked");
             return;
         }
-        assert_eq!(Some(shape_id), shape);
+        assert!(shapes.contains(&slot));
         let px = f64::from(x) * f64::from(width - 1) / 65535.0;
         let py = f64::from(y) * f64::from(height - 1) / 65535.0;
         assert!(

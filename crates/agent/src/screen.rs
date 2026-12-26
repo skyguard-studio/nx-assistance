@@ -199,8 +199,8 @@ impl Line for VideoLink {
         self.send(frame);
     }
 
-    fn tell(&self, message: ControlMessage) {
-        self.tell(message);
+    fn tell(&self, message: ControlMessage) -> Option<ControlMessage> {
+        self.tell(message)
     }
 
     fn keyframe_wanted(&self) -> bool {

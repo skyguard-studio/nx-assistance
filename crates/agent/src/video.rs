@@ -80,8 +80,11 @@ impl VideoLink {
     /// has not left yet, this one takes its place. A shape of the cursor leaves
     /// before any position, so tell it before the first one that uses it. Say
     /// nothing before the first `true` of `wait_ready`: nobody is there yet.
-    pub fn tell(&self, message: ControlMessage) {
-        self.board.put(message);
+    ///
+    /// It returns the shape that had that place, if there was one: it will not
+    /// leave. Any other shape reaches the technician before what is told later.
+    pub fn tell(&self, message: ControlMessage) -> Option<ControlMessage> {
+        self.board.put(message)
     }
 
     /// Whether the technician needs a keyframe. On a still screen, that means

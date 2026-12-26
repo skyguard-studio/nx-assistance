@@ -1,7 +1,9 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::ops::Range;
 
 use futures_util::FutureExt;
+use nx_transport::TransportError;
 
 use super::*;
 use crate::board::Board;
@@ -56,9 +58,9 @@ fn caret(id: u32) -> Picture {
     }
 }
 
-fn shape(id: u32) -> ControlMessage {
+fn shape(slot: u8) -> ControlMessage {
     ControlMessage::CursorShape {
-        id,
+        slot,
         w: 1,
         h: 1,
         hot_x: 0,
@@ -68,9 +70,9 @@ fn shape(id: u32) -> ControlMessage {
 }
 
 /// One of the largest, of 9 KB.
-fn large_shape(id: u32) -> ControlMessage {
+fn large_shape(slot: u8) -> ControlMessage {
     ControlMessage::CursorShape {
-        id,
+        slot,
         w: 48,
         h: 48,
         hot_x: 0,
@@ -81,12 +83,12 @@ fn large_shape(id: u32) -> ControlMessage {
 
 const LARGE_SHAPE: usize = 48 * 48 * 4;
 
-fn position(shape_id: u32, x: u16) -> ControlMessage {
+fn position(slot: u8, x: u16) -> ControlMessage {
     ControlMessage::Cursor {
         x,
         y: 0,
         visible: true,
-        shape_id,
+        slot,
     }
 }
 
@@ -120,6 +122,33 @@ enum Did {
     Told(ControlMessage),
 }
 
+/// What takes the messages to the technician, when there is room for them.
+#[derive(Default)]
+struct Session {
+    board: Board,
+    /// From when to when there is none.
+    full: Vec<Range<Duration>>,
+    arrived: Vec<ControlMessage>,
+}
+
+impl Session {
+    fn pass_on(&mut self, elapsed: Duration) {
+        let full = self.full.iter().any(|time| time.contains(&elapsed));
+        while let Some(message) = self.board.next().now_or_never().flatten() {
+            let way = |message: &ControlMessage| {
+                if full {
+                    return Err(TransportError::QueueFull);
+                }
+                self.arrived.push(message.clone());
+                Ok(())
+            };
+            if !self.board.send(message, way) {
+                break;
+            }
+        }
+    }
+}
+
 /// A screen, an encoder and a line of which the test writes the story.
 struct Stage {
     start: Instant,
@@ -144,6 +173,8 @@ struct Stage {
     fails_at: Option<usize>,
     /// The image being repeated, how many times are left, and the bytes.
     current: Option<(u32, Option<u32>, usize)>,
+    /// If the test looks at what arrives.
+    session: Option<Session>,
     log: Vec<(Duration, Did)>,
 }
 
@@ -172,6 +203,9 @@ impl Stage {
             }
             false
         });
+        if let Some(session) = &mut self.session {
+            session.pass_on(elapsed);
+        }
     }
 }
 
@@ -196,8 +230,10 @@ impl Line for Set {
         stage.did(Did::Sent(frame.annex_b.len()));
     }
 
-    fn tell(&self, message: ControlMessage) {
-        self.0.borrow_mut().did(Did::Told(message));
+    fn tell(&self, message: ControlMessage) -> Option<ControlMessage> {
+        let mut stage = self.0.borrow_mut();
+        stage.did(Did::Told(message.clone()));
+        stage.session.as_ref()?.board.put(message)
     }
 
     fn keyframe_wanted(&self) -> bool {
@@ -364,6 +400,7 @@ fn stage(events: impl IntoIterator<Item = (Duration, Event)>) -> Stage {
         skips: 0,
         fails_at: None,
         current: None,
+        session: None,
         log: Vec::new(),
     }
 }
@@ -371,6 +408,7 @@ fn stage(events: impl IntoIterator<Item = (Duration, Event)>) -> Stage {
 /// What happened, and how it ended.
 struct Story {
     log: Vec<(Duration, Did)>,
+    arrived: Vec<ControlMessage>,
     result: Result<(), MediaError>,
 }
 
@@ -381,6 +419,7 @@ impl Stage {
         let stage = set.0.into_inner();
         Story {
             log: stage.log,
+            arrived: stage.session.unwrap_or_default().arrived,
             result,
         }
     }
@@ -816,7 +855,7 @@ fn an_image_that_the_encoder_skips_is_not_lost() {
 
 #[test]
 fn a_pointer_that_always_has_news_does_not_hold_the_images() {
-    let news = (0..10_000).map(|i| (2 * MS + MS / 100 * i, Event::Points(shape(i))));
+    let news = (0..10_000).map(|i| (2 * MS + MS / 100 * i, Event::Points(shape(i as u8))));
     let events = [
         (MS, Event::Shows(caret(1))),
         (10 * MS, Event::WantsKeyframe),
@@ -991,9 +1030,9 @@ fn a_position_does_not_wait_for_the_image_that_goes_with_it() {
 
 #[test]
 fn a_shape_is_told_at_once_and_before_its_positions() {
-    let changes = (0..200u32).flat_map(|i| {
-        let at = 100 * MS + 7 * MS * i;
-        let message = position(i, i as u16);
+    let changes = (0..200u8).flat_map(|i| {
+        let at = 100 * MS + 7 * MS * u32::from(i);
+        let message = position(i, i.into());
         [(at, Event::Points(shape(i))), (at, Event::Points(message))]
     });
     let story = stage(changes).play();
@@ -1001,12 +1040,12 @@ fn a_shape_is_told_at_once_and_before_its_positions() {
     let mut shapes = 0;
     for message in story.news() {
         match message {
-            ControlMessage::CursorShape { id, .. } => {
-                assert_eq!(id, shapes);
-                present = Some(id);
+            ControlMessage::CursorShape { slot, .. } => {
+                assert_eq!(slot, shapes);
+                present = Some(slot);
                 shapes += 1;
             }
-            ControlMessage::Cursor { shape_id, .. } => assert_eq!(Some(shape_id), present),
+            ControlMessage::Cursor { slot, .. } => assert_eq!(Some(slot), present),
             _ => {}
         }
     }
@@ -1018,9 +1057,9 @@ fn a_shape_is_told_at_once_and_before_its_positions() {
 /// from 1 to 100, while the mouse moves to 4999.
 fn animation() -> impl Iterator<Item = (Duration, Event)> {
     (0..5_000u16).flat_map(|ms| {
-        let (at, id) = (SECOND + MS * u32::from(ms), 1 + u32::from(ms) / 50);
-        let shape = (ms % 50 == 0).then(|| (at, Event::Points(large_shape(id))));
-        let position = [(at, Event::Points(position(id, ms)))];
+        let (at, slot) = (SECOND + MS * u32::from(ms), 1 + (ms / 50) as u8);
+        let shape = (ms % 50 == 0).then(|| (at, Event::Points(large_shape(slot))));
+        let position = [(at, Event::Points(position(slot, ms)))];
         shape.into_iter().chain(position)
     })
 }
@@ -1034,11 +1073,11 @@ fn an_animated_cursor_leaves_the_bitrate_to_the_images() {
         let mut positions = Vec::new();
         for (at, message) in stage(events).play().told() {
             match message {
-                ControlMessage::CursorShape { id, .. } => shapes.push((at, id)),
-                ControlMessage::Cursor { x, shape_id, .. } => {
+                ControlMessage::CursorShape { slot, .. } => shapes.push((at, slot)),
+                ControlMessage::Cursor { x, slot, .. } => {
                     // The technician has it.
-                    assert_eq!(shape_id, shapes.last().unwrap().1, "at {at:?}");
-                    positions.push((at, x, shape_id));
+                    assert_eq!(slot, shapes.last().unwrap().1, "at {at:?}");
+                    positions.push((at, x, slot));
                 }
                 _ => {}
             }
@@ -1046,9 +1085,10 @@ fn an_animated_cursor_leaves_the_bitrate_to_the_images() {
         // The first one does not wait, and the others fill their tenth.
         assert_eq!(shapes[0].1, 1);
         assert!(shapes[0].0 < SECOND + 20 * MS, "{:?}", shapes[0]);
-        let (last_at, last_id) = *shapes.last().unwrap();
+        let (last_at, last_slot) = *shapes.last().unwrap();
         let time = (last_at - shapes[0].0).as_secs_f64();
-        let bits = (shapes.len() - 1) * LARGE_SHAPE * 8;
+        // As they travel, in base64.
+        let bits = (shapes.len() - 1) * LARGE_SHAPE / 3 * 4 * 8;
         let share = bits as f64 / time / f64::from(bitrate);
         assert!((0.08..=0.1).contains(&share), "{share} of {bitrate}");
         // The positions do not wait for them.
@@ -1062,7 +1102,7 @@ fn an_animated_cursor_leaves_the_bitrate_to_the_images() {
             assert!(late <= 20 * MS, "{late:?} late");
         }
         // And it ends as it is on the screen.
-        assert_eq!(last_id, 100);
+        assert_eq!(last_slot, 100);
         assert!(matches!(positions.last(), Some((_, 4_999, 100))));
     }
 }
@@ -1079,9 +1119,9 @@ fn an_animated_cursor_goes_on_moving_through_the_board() {
             board.put(message);
         }
         match board.next().now_or_never().flatten() {
-            Some(ControlMessage::CursorShape { id, .. }) => shape = Some(id),
-            Some(ControlMessage::Cursor { x, shape_id, .. }) => {
-                assert_eq!(Some(shape_id), shape, "at {at:?}");
+            Some(ControlMessage::CursorShape { slot, .. }) => shape = Some(slot),
+            Some(ControlMessage::Cursor { x, slot, .. }) => {
+                assert_eq!(Some(slot), shape, "at {at:?}");
                 positions.push((at, x));
             }
             _ => {}
@@ -1099,16 +1139,19 @@ fn an_animated_cursor_goes_on_moving_through_the_board() {
 #[test]
 fn only_the_last_of_the_shapes_that_wait_is_told() {
     // Three together, and another one much later. With 3.2 Mbps, each of them
-    // takes 230 ms of its share. Nothing else happens on the screen.
+    // takes 307 ms of its share. Nothing else happens on the screen.
     let changes = [(1_000, 1), (1_050, 2), (1_100, 3), (2_000, 4)];
-    let events = changes.into_iter().flat_map(|(ms, id)| {
+    let events = changes.into_iter().flat_map(|(ms, slot)| {
         let points = |message| (ms * MS, Event::Points(message));
-        [points(large_shape(id)), points(position(id, id as u16))]
+        [
+            points(large_shape(slot)),
+            points(position(slot, slot.into())),
+        ]
     });
     let told = stage(events).play().told();
     let news = told.into_iter().filter_map(|(at, message)| match message {
-        ControlMessage::CursorShape { id, .. } => Some((at, id, None)),
-        ControlMessage::Cursor { x, shape_id, .. } => Some((at, shape_id, Some(x))),
+        ControlMessage::CursorShape { slot, .. } => Some((at, slot, None)),
+        ControlMessage::Cursor { x, slot, .. } => Some((at, slot, Some(x))),
         _ => None,
     });
     let news: Vec<_> = news.collect();
@@ -1118,16 +1161,120 @@ fn only_the_last_of_the_shapes_that_wait_is_told() {
         // They move with the shape that the technician has.
         (1_050, 1, Some(2)),
         (1_100, 1, Some(3)),
-        (1_230, 3, None),
-        (1_230, 3, Some(3)),
+        (1_307, 3, None),
+        (1_307, 3, Some(3)),
         (2_000, 4, None),
         (2_000, 4, Some(4)),
     ];
     assert_eq!(news.len(), expected.len(), "{news:?}");
-    for ((at, id, x), (ms, expected_id, expected_x)) in news.iter().zip(expected) {
-        assert_eq!((*id, *x), (expected_id, expected_x), "{news:?}");
+    for ((at, slot, x), (ms, expected_slot, expected_x)) in news.iter().zip(expected) {
+        assert_eq!((*slot, *x), (expected_slot, expected_x), "{news:?}");
         let late = at.checked_sub(ms * MS);
         assert!(late.is_some_and(|late| late < 2 * MS), "{news:?}");
+    }
+}
+
+/// With slots for three shapes, as `CursorTracker` does it with more: the
+/// events of a screen that shows these, and which one each position has.
+fn pointing(shown: impl IntoIterator<Item = (Duration, u8)>) -> Vec<(Duration, Event)> {
+    let mut slots: Vec<(u8, u8)> = Vec::new();
+    let mut events = Vec::new();
+    for (x, (at, tint)) in (0..).zip(shown) {
+        let known = slots.iter().position(|(_, known)| *known == tint);
+        let slot = match known {
+            Some(i) => slots.remove(i).0,
+            None if slots.len() < 3 => slots.len() as u8,
+            None => slots.remove(0).0,
+        };
+        slots.push((slot, tint));
+        if known.is_none() {
+            let mut shape = large_shape(slot);
+            if let ControlMessage::CursorShape { rgba, .. } = &mut shape {
+                rgba.fill(tint);
+            }
+            events.push((at, Event::Points(shape)));
+        }
+        events.push((at, Event::Points(position(slot, x))));
+    }
+    events
+}
+
+/// The shape with which the technician sees each position.
+fn seen_shapes(arrived: &[ControlMessage]) -> Vec<(u16, Option<u8>)> {
+    let mut slots = [None; 3];
+    let mut seen = Vec::new();
+    for message in arrived {
+        match message {
+            ControlMessage::CursorShape { slot, rgba, .. } => {
+                slots[usize::from(*slot)] = Some(rgba[0]);
+            }
+            ControlMessage::Cursor { x, slot, .. } => seen.push((*x, slots[usize::from(*slot)])),
+            _ => {}
+        }
+    }
+    seen
+}
+
+#[test]
+fn a_shape_that_the_technician_has_is_not_told_again() {
+    // Three that take turns every 50 ms for 8 s. At this bitrate each of them
+    // needs 1.2 s of its share.
+    let shown = (0..160).map(|i| (SECOND + 50 * MS * i, (i % 3) as u8));
+    let shown: Vec<_> = shown.collect();
+    let mut events = pointing(shown.iter().copied());
+    events.push((MS, Event::Estimates(1_000_000)));
+    let mut stage = stage(events.into_iter().chain(film(2 * MS, 600)));
+    stage.session = Some(Session::default());
+    let arrived = stage.play().arrived;
+    let is_shape = |m: &&ControlMessage| matches!(m, ControlMessage::CursorShape { .. });
+    assert_eq!(arrived.iter().filter(is_shape).count(), 3);
+    // Once it has them all, each position comes with the one on the screen.
+    let seen = seen_shapes(&arrived);
+    let late = &seen[seen.len() - 60..];
+    for (x, tint) in late {
+        assert_eq!(*tint, Some(shown[usize::from(*x)].1), "position {x}");
+    }
+}
+
+/// Whatever the order in which the shapes come, and although there is no room
+/// for them at times, so that some are never sent.
+#[test]
+fn the_technician_never_sees_a_shape_that_was_not_there() {
+    for seed in 0..300u32 {
+        // Good enough to mix them up.
+        let mut state = seed.wrapping_mul(0x9e37_79b9) | 1;
+        let mut random = |below: u32| {
+            state = state.wrapping_mul(0x915f_77f5).wrapping_add(0x3c6e_f35f);
+            (state >> 8) % below
+        };
+        let mut at = 100 * MS;
+        let mut shown = Vec::new();
+        let mut full = Vec::new();
+        while at < 7 * SECOND {
+            shown.push((at, random(6) as u8));
+            at += MS * [1, 20, 100, 400][random(4) as usize];
+            if random(6) == 0 {
+                full.push(at..at + MS * (1 + random(700)));
+            }
+        }
+        let mut events = pointing(shown.iter().copied());
+        events.push((MS, Event::Estimates(TEN_MBPS)));
+        let mut stage = stage(events);
+        stage.session = Some(Session {
+            full,
+            ..Session::default()
+        });
+        let seen = seen_shapes(&stage.play().arrived);
+        let mut before = (0, None);
+        for (x, tint) in &seen {
+            // While that of the screen waits, the last one that did not goes on.
+            let since = &shown[usize::from(before.0)..=usize::from(*x)];
+            let was_there = since.iter().any(|(_, shown)| Some(*shown) == *tint);
+            assert!(was_there || *tint == before.1, "{seed}: position {x}");
+            before = (*x, *tint);
+        }
+        let last = (shown.len() as u16 - 1, Some(shown.last().unwrap().1));
+        assert_eq!(seen.last(), Some(&last), "{seed}");
     }
 }
 

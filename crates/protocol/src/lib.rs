@@ -13,7 +13,7 @@ use std::fmt;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-pub use channel::{ControlMessage, EndReason, InputEvent, MAX_CURSOR_SIDE};
+pub use channel::{CURSOR_SLOTS, ControlMessage, EndReason, InputEvent, MAX_CURSOR_SIDE};
 pub use negotiation::{Answer, Permissions};
 pub use signal::{ErrorCode, FromServer, IceServer, ToServer};
 

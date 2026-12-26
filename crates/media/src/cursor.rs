@@ -1,6 +1,6 @@
 //! Turns what Windows says about the pointer into protocol messages.
 
-use nx_protocol::{ControlMessage, MAX_CURSOR_SIDE};
+use nx_protocol::{CURSOR_SLOTS, ControlMessage, MAX_CURSOR_SIDE};
 use windows::Win32::Graphics::Dxgi::{
     DXGI_OUTDUPL_POINTER_SHAPE_INFO, DXGI_OUTDUPL_POINTER_SHAPE_TYPE,
     DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR,
@@ -10,7 +10,8 @@ use windows::Win32::Graphics::Dxgi::{
 /// Turns the pointer state that Windows reports into protocol messages.
 #[derive(Default)]
 pub(crate) struct CursorTracker {
-    shape_id: u32,
+    /// The last shapes, each with its slot. The one in use is the last.
+    shapes: Vec<(u8, Shape)>,
     /// In real pixels, even if the shape sent was scaled down.
     hot_spot: (i32, i32),
     /// Top left corner of the shape on the screen.
@@ -25,17 +26,36 @@ impl CursorTracker {
         self.corner = corner.unwrap_or(self.corner);
     }
 
-    pub(crate) fn reshaped(&mut self, hot_spot: (i32, i32), shape: Shape) -> ControlMessage {
+    /// `None` if a slot already has that shape: an animated cursor shows the
+    /// same few again and again.
+    pub(crate) fn reshaped(
+        &mut self,
+        hot_spot: (i32, i32),
+        shape: Shape,
+    ) -> Option<ControlMessage> {
         self.hot_spot = hot_spot;
-        self.shape_id = self.shape_id.wrapping_add(1);
-        ControlMessage::CursorShape {
-            id: self.shape_id,
+        if let Some(i) = self.shapes.iter().position(|(_, known)| *known == shape) {
+            let known = self.shapes.remove(i);
+            self.shapes.push(known);
+            return None;
+        }
+        let count = self.shapes.len() as u8;
+        let slot = if count < CURSOR_SLOTS {
+            count
+        } else {
+            // That of the one that has gone unused the longest.
+            self.shapes.remove(0).0
+        };
+        let message = ControlMessage::CursorShape {
+            slot,
             w: shape.w,
             h: shape.h,
             hot_x: shape.hot_x,
             hot_y: shape.hot_y,
-            rgba: shape.rgba,
-        }
+            rgba: shape.rgba.clone(),
+        };
+        self.shapes.push((slot, shape));
+        Some(message)
     }
 
     pub(crate) fn position(&self, screen: (u32, u32)) -> ControlMessage {
@@ -49,7 +69,7 @@ impl CursorTracker {
             x: over(self.corner.0 + self.hot_spot.0, screen.0),
             y: over(self.corner.1 + self.hot_spot.1, screen.1),
             visible: self.visible,
-            shape_id: self.shape_id,
+            slot: self.shapes.last().map_or(0, |(slot, _)| *slot),
         }
     }
 }
@@ -344,23 +364,73 @@ mod tests {
                 x: 65535,
                 y: 0,
                 visible: false,
-                shape_id: 0
+                slot: 0
             }
         );
     }
 
-    #[test]
-    fn each_shape_gets_its_own_id() {
-        let mut c = CursorTracker::default();
-        for expected in 1..=2 {
-            let ControlMessage::CursorShape { id, .. } = c.reshaped((0, 0), tiny_shape()) else {
-                panic!("not a shape");
-            };
-            assert_eq!(id, expected);
-            assert!(matches!(
-                c.position((10, 10)),
-                ControlMessage::Cursor { shape_id, .. } if shape_id == expected
-            ));
+    /// Shows that one, and gives the slot of the position and that of the shape,
+    /// if it has to be told.
+    fn show(c: &mut CursorTracker, shape: Shape) -> (u8, Option<u8>) {
+        let told = c.reshaped((0, 0), shape).map(|message| match message {
+            ControlMessage::CursorShape { slot, .. } => slot,
+            other => panic!("{other:?}"),
+        });
+        match c.position((10, 10)) {
+            ControlMessage::Cursor { slot, .. } => (slot, told),
+            other => panic!("{other:?}"),
         }
+    }
+
+    fn grey(level: u8) -> Shape {
+        Shape {
+            rgba: vec![level; 4],
+            ..tiny_shape()
+        }
+    }
+
+    #[test]
+    fn a_shape_that_comes_back_keeps_its_slot_and_is_not_told_again() {
+        let mut c = CursorTracker::default();
+        for round in 0..3 {
+            for i in 0..CURSOR_SLOTS {
+                let told = (round == 0).then_some(i);
+                assert_eq!(show(&mut c, grey(i)), (i, told));
+            }
+        }
+        // The same pixels held by another point are another shape.
+        let held_elsewhere = Shape {
+            hot_x: 1,
+            w: 2,
+            rgba: vec![0; 8],
+            ..tiny_shape()
+        };
+        let wide = Shape {
+            hot_x: 0,
+            rgba: vec![0; 8],
+            w: 2,
+            ..tiny_shape()
+        };
+        let (first, told) = show(&mut c, wide);
+        assert_eq!(told, Some(first));
+        let (second, told) = show(&mut c, held_elsewhere);
+        assert_eq!(told, Some(second));
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn a_new_shape_takes_the_slot_that_has_gone_unused_the_longest() {
+        let mut c = CursorTracker::default();
+        for i in 0..CURSOR_SLOTS {
+            show(&mut c, grey(i));
+        }
+        // The first two are used again, so the third one is the oldest.
+        show(&mut c, grey(0));
+        show(&mut c, grey(1));
+        assert_eq!(show(&mut c, grey(100)), (2, Some(2)));
+        assert_eq!(show(&mut c, grey(101)), (3, Some(3)));
+        // What they had is new again.
+        assert_eq!(show(&mut c, grey(2)), (4, Some(4)));
+        assert_eq!(show(&mut c, grey(0)), (0, None));
     }
 }

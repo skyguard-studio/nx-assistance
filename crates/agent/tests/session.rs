@@ -1006,7 +1006,7 @@ async fn how_the_screen_stays_is_never_lost() {
     let screen = session.agent.screen.clone();
     until("calm", || screen.calm.load(Ordering::Relaxed)).await;
     let is_last = |message: &ControlMessage| match message {
-        ControlMessage::CursorShape { id, .. } => *id == LAST_SHAPE,
+        ControlMessage::CursorShape { slot, .. } => *slot == LAST_SHAPE,
         _ => false,
     };
     // There was no room for the last shape. The session tries again later, and

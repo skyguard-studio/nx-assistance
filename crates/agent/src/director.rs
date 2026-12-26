@@ -3,6 +3,7 @@
 //!
 //! Nothing here touches Windows or the network, so it is tested without them.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use nx_media::{EncodedFrame, MediaError, QualityController};
@@ -46,7 +47,9 @@ pub(crate) trait Line {
     /// and `false` is the end.
     fn wait_ready(&self) -> bool;
     fn send(&self, frame: EncodedFrame);
-    fn tell(&self, message: ControlMessage);
+    /// It returns the shape of the cursor whose place this one takes, if that one
+    /// had not left yet and now will not.
+    fn tell(&self, message: ControlMessage) -> Option<ControlMessage>;
     fn keyframe_wanted(&self) -> bool;
     fn take_keyframe_request(&self) -> bool;
     fn take_bandwidth(&self) -> Option<u32>;
@@ -160,8 +163,9 @@ pub(crate) fn show<W: Works>(
 /// A large change comes out coarse, so that it leaves soon, and each repetition
 /// makes it sharper. It goes on until the encoder says that there is little to
 /// gain, or until what each change may take has been sent. That is counted in
-/// bits and not in time: a slower network only takes longer, and one that stops
-/// for a while loses nothing.
+/// bits, so a slower network only takes longer. There is a limit of time too, of
+/// minutes for a whole screen but short for a small change, 3.6 s for one of
+/// 1 KB: if the network stops for that long, that change stays as it came out.
 #[derive(Default)]
 struct Still {
     /// When to encode it again. `None` if there is nothing to gain.
@@ -222,10 +226,14 @@ struct Reporter {
     /// It has not been told, or not with the shape that it has now.
     position_due: bool,
     position_told_at: Option<Instant>,
-    /// The last shape, if it has not been told.
-    shape: Option<ControlMessage>,
-    /// The one that the technician has.
-    shape_told: Option<u32>,
+    /// The slot of the shape that is on the screen.
+    slot: Option<u8>,
+    /// The one of the last shape that the technician could show. The positions
+    /// go on with it while the one on the screen waits to be told.
+    slot_told: Option<u8>,
+    /// The shapes that the technician does not have, by slot: those that have
+    /// not been told, and those that were and did not leave.
+    missing: BTreeMap<u8, ControlMessage>,
     /// When another one fits in what the shapes may use.
     shape_fits_at: Option<Instant>,
     protected: bool,
@@ -239,36 +247,57 @@ impl Reporter {
     fn patience(&self, now: Instant) -> Duration {
         let position = self.position_told_at.filter(|_| self.position_due);
         let position = position.map(|at| at + CURSOR_TIME);
-        let shape = self.shape.as_ref().and(self.shape_fits_at);
+        let is_missing = |slot| self.missing.contains_key(&slot);
+        let shape = self
+            .shape_fits_at
+            .filter(|_| self.slot.is_some_and(is_missing));
         let stats = self.since.map(|at| at + STATS_TIME);
         let next = [position, shape, stats].into_iter().flatten().min();
         next.map_or(Duration::MAX, |at| at.saturating_duration_since(now))
     }
 
     /// Of the positions, which may come much more often than the images, only
-    /// the last one matters. Of the shapes too.
+    /// the last one matters. Of the shapes, the one on the screen.
     fn pointer(&mut self, message: ControlMessage) {
-        if let ControlMessage::Cursor { .. } = message {
-            self.position = Some(message);
-            self.position_due = true;
-        } else {
-            self.shape = Some(message);
+        match message {
+            ControlMessage::Cursor { slot, .. } => {
+                self.slot = Some(slot);
+                self.position = Some(message);
+                self.position_due = true;
+            }
+            ControlMessage::CursorShape { slot, .. } => {
+                self.slot = Some(slot);
+                self.missing.insert(slot, message);
+            }
+            _ => {}
         }
     }
 
-    /// Tells the last shape at once, or as soon as it fits.
+    /// Goes on to the shape that is on the screen: at once if the technician has
+    /// it, and otherwise as soon as it fits, which is when it is told.
     fn tell_shape(&mut self, now: Instant, bitrate_bps: u32, line: &impl Line) {
+        let Some(slot) = self.slot else { return };
         let fits = self.shape_fits_at.is_none_or(|at| at <= now);
-        let Some(shape) = self.shape.take_if(|_| fits) else {
+        if !fits && self.missing.contains_key(&slot) {
+            return;
+        }
+        self.slot_told = Some(slot);
+        let Some(shape) = self.missing.remove(&slot) else {
             return;
         };
-        if let ControlMessage::CursorShape { id, rgba, .. } = &shape {
-            let bits = rgba.len() as f64 * 8.0;
+        if let ControlMessage::CursorShape { rgba, .. } = &shape {
+            // They travel in base64: four bytes for each three.
+            let bits = rgba.len().div_ceil(3) as f64 * 4.0 * 8.0;
             let time = bits / (f64::from(bitrate_bps) * SHAPES_SHARE);
             self.shape_fits_at = Some(now + Duration::from_secs_f64(time));
-            self.shape_told = Some(*id);
         }
-        line.tell(shape);
+        if let Some(unsent) = line.tell(shape)
+            && let ControlMessage::CursorShape { slot: before, .. } = unsent
+            && before != slot
+        {
+            // Its slot may have another one by now.
+            self.missing.entry(before).or_insert(unsent);
+        }
         // Those told until now had the shape before.
         self.position_due = self.position.is_some();
     }
@@ -290,11 +319,10 @@ impl Reporter {
             && self.position_told_at.is_none_or(|at| at + wait <= now)
             && let Some(mut position) = self.position.clone()
         {
-            // One that waits to be told is not known yet.
-            if let (ControlMessage::Cursor { shape_id, .. }, Some(told)) =
-                (&mut position, self.shape_told)
+            if let (ControlMessage::Cursor { slot, .. }, Some(told)) =
+                (&mut position, self.slot_told)
             {
-                *shape_id = told;
+                *slot = told;
             }
             self.position_due = false;
             self.position_told_at = Some(now);

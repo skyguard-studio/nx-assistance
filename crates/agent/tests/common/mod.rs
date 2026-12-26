@@ -437,17 +437,17 @@ pub enum Scene {
     Hangs,
 }
 
-pub const LAST_SHAPE: u32 = 1_000_000;
+pub const LAST_SHAPE: u8 = CURSOR_SLOTS - 1;
 
 /// The largest there is.
-fn cursor_shape(id: u32) -> ControlMessage {
+fn cursor_shape(slot: u8) -> ControlMessage {
     ControlMessage::CursorShape {
-        id,
+        slot,
         w: 48,
         h: 48,
         hot_x: 0,
         hot_y: 0,
-        rgba: vec![id as u8; 48 * 48 * 4],
+        rgba: vec![slot; 48 * 48 * 4],
     }
 }
 
@@ -528,8 +528,8 @@ impl FakeScreen {
             }
             if index == 20 && self.scene == Scene::ChangesTheCursor {
                 let since = Instant::now();
-                for id in (1..LAST_SHAPE).cycle() {
-                    link.tell(cursor_shape(id));
+                for slot in (0..LAST_SHAPE).cycle() {
+                    link.tell(cursor_shape(slot));
                     if since.elapsed() > Duration::from_millis(1_500) {
                         break;
                     }

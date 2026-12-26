@@ -67,7 +67,9 @@ impl Line for Audience<'_> {
         self.sent.borrow_mut().push((now - self.start, frame));
     }
 
-    fn tell(&self, _: ControlMessage) {}
+    fn tell(&self, _: ControlMessage) -> Option<ControlMessage> {
+        None
+    }
 
     fn keyframe_wanted(&self) -> bool {
         false

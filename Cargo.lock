@@ -2344,6 +2344,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "nx-agent"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "nx-agent",
+ "nx-input",
+ "nx-media",
+ "nx-protocol",
+ "nx-server",
+ "nx-transport",
+ "nx-trust",
+ "rcgen",
+ "rustls-platform-verifier",
+ "serde",
+ "str0m",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "tracing",
+ "tracing-log",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "nx-input"
+version = "0.1.0"
+dependencies = [
+ "nx-protocol",
+]
+
+[[package]]
 name = "nx-media"
 version = "0.1.0"
 dependencies = [

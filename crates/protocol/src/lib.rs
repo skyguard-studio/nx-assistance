@@ -5,6 +5,7 @@
 
 mod base64_bytes;
 mod channel;
+mod negotiation;
 mod signal;
 
 use std::fmt;
@@ -13,6 +14,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 pub use channel::{ControlMessage, EndReason, InputEvent, MAX_CURSOR_SIDE};
+pub use negotiation::{Answer, Permissions};
 pub use signal::{ErrorCode, FromServer, IceServer, ToServer};
 
 pub const PROTOCOL_VERSION: u16 = 1;

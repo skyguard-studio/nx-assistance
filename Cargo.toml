@@ -2,6 +2,8 @@
 resolver = "3"
 members = [
     "apps/technician/src-tauri",
+    "crates/agent",
+    "crates/input",
     "crates/media",
     "crates/protocol",
     "crates/server",

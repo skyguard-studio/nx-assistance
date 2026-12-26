@@ -25,6 +25,16 @@ fn ice() -> IceServer {
     }
 }
 
+fn answer() -> Answer {
+    Answer {
+        sdp: "v=0 fingerprint".into(),
+        permissions: Permissions {
+            view: true,
+            control: false,
+        },
+    }
+}
+
 fn check_signal<T: Serialize + DeserializeOwned + PartialEq + Debug>(values: &[T]) {
     for v in values {
         assert_eq!(&decode_signal::<T>(&encode(v)).unwrap(), v);
@@ -90,6 +100,7 @@ fn round_trips_every_variant() {
         .map(|code| FromServer::Error { code }),
     );
     check_signal(&[ice()]);
+    check_signal(&[answer()]);
     check_channel(&[
         InputEvent::MouseMove { x: 0, y: u16::MAX },
         InputEvent::MouseButton {
@@ -130,6 +141,7 @@ fn round_trips_every_variant() {
             EndReason::Rejected,
             EndReason::ConnectionLost,
             EndReason::Security,
+            EndReason::ScreenUnavailable,
         ]
         .map(|reason| ControlMessage::End { reason }),
     );
@@ -160,6 +172,10 @@ fn wire_format_is_tagged_camel_case_with_base64() {
             reason: EndReason::ConnectionLost
         }),
         serde_json::json!({"type": "end", "reason": "connectionLost"})
+    );
+    assert_eq!(
+        json(&answer()),
+        serde_json::json!({"sdp": "v=0 fingerprint", "permissions": {"view": true, "control": false}})
     );
     assert_eq!(
         json(&cursor_shape(1, 1)),
@@ -366,4 +382,11 @@ fn debug_shows_only_the_length_of_pixels_and_payloads() {
         assert!(!text.contains("171"), "{text}");
         assert!(text.contains("16 bytes"), "{text}");
     }
+}
+
+#[test]
+fn debug_never_shows_the_sdp() {
+    let text = format!("{:?}", answer());
+    assert!(text.contains("15 bytes"), "{text}");
+    assert!(!text.contains("fingerprint"), "{text}");
 }

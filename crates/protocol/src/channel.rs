@@ -162,6 +162,8 @@ pub enum EndReason {
     Rejected,
     ConnectionLost,
     Security,
+    /// The client's PC cannot show its screen, or no longer can.
+    ScreenUnavailable,
 }
 
 type CursorShapeFields = (u32, u16, u16, u16, u16, Vec<u8>);

@@ -66,7 +66,7 @@ pub enum HostEvent {
         relayed: bool,
     },
     /// The connection is over, or was never made. It is the last event.
-    Disconnected,
+    Disconnected(Ending),
     /// The next frame must be a keyframe: the others are being discarded.
     KeyframeRequested,
     /// Estimated capacity towards the technician, in bits per second.
@@ -82,7 +82,7 @@ impl fmt::Debug for HostEvent {
                 .debug_struct("Connected")
                 .field("relayed", relayed)
                 .finish(),
-            Self::Disconnected => f.write_str("Disconnected"),
+            Self::Disconnected(ending) => f.debug_tuple("Disconnected").field(ending).finish(),
             Self::KeyframeRequested => f.write_str("KeyframeRequested"),
             Self::Bandwidth(bps) => f.debug_tuple("Bandwidth").field(bps).finish(),
             Self::Data(channel, data) => f
@@ -92,6 +92,18 @@ impl fmt::Debug for HostEvent {
                 .finish(),
         }
     }
+}
+
+/// Why a connection ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Ending {
+    /// Whoever answered does not hold the key announced in the offer: somebody
+    /// is in the way. It is noticed before anything is sent or received.
+    WrongKey,
+    /// Anything else: nobody answered, the network was lost, one of the sides
+    /// closed, or something failed.
+    #[default]
+    Lost,
 }
 
 /// Why something failed. It never quotes the SDP nor what was being sent.

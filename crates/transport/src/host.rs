@@ -25,7 +25,7 @@ use windows::Win32::System::Threading::{
 
 use crate::socket::{Arrival, Sockets};
 use crate::video::{VideoQueue, VideoSender, VideoTrack};
-use crate::{Channel, HostEvent, TransportError};
+use crate::{Channel, Ending, HostEvent, TransportError};
 
 /// Where the estimate starts, until the first measurements.
 const INITIAL_BITRATE: Bitrate = Bitrate::mbps(4);
@@ -252,6 +252,8 @@ impl Outbox {
 struct Events {
     queue: VecDeque<HostEvent>,
     finished: bool,
+    /// What `Disconnected` will say.
+    ending: Ending,
 }
 
 /// The application does not keep up with messages that must not be lost.
@@ -373,7 +375,8 @@ impl Drop for Farewell<'_> {
             self.0.outbox().close(channel);
         }
         let mut events = self.0.events();
-        events.queue.push_back(HostEvent::Disconnected);
+        let ending = events.ending;
+        events.queue.push_back(HostEvent::Disconnected(ending));
         events.finished = true;
         drop(events);
         self.0.event_added.notify_one();
@@ -429,17 +432,24 @@ fn network_thread(
 }
 
 /// Why the loop ends. Nothing in it can be repaired: a new offer is needed.
-struct Finished;
+struct Finished(Ending);
+
+const LOST: Finished = Finished(Ending::Lost);
 
 impl From<RtcError> for Finished {
-    fn from(_: RtcError) -> Self {
-        Self
+    fn from(error: RtcError) -> Self {
+        match error {
+            // Once the offer is accepted, this only means that the certificate
+            // of whoever answered is not the one announced in it.
+            RtcError::RemoteSdp(_) => Self(Ending::WrongKey),
+            _ => LOST,
+        }
     }
 }
 
 impl From<Overflow> for Finished {
     fn from(_: Overflow) -> Self {
-        Self
+        LOST
     }
 }
 
@@ -527,7 +537,9 @@ impl<'a> Connection<'a> {
 
     async fn run(mut self) {
         while !self.shared.stopping.load(Ordering::Acquire) {
-            if self.step().await.is_err() {
+            if let Err(Finished(ending)) = self.step().await {
+                // Before anything else, which might fail.
+                self.shared.events().ending = ending;
                 break;
             }
         }
@@ -561,7 +573,7 @@ impl<'a> Connection<'a> {
         };
         let give_up_at = self.heard_at + patience;
         if now >= give_up_at {
-            return Err(Finished);
+            return Err(LOST);
         }
         let deadline = self
             .video
@@ -571,7 +583,7 @@ impl<'a> Connection<'a> {
 
         tokio::select! {
             biased;
-            arrival = self.sockets.receive() => self.receive(arrival.ok_or(Finished)?),
+            arrival = self.sockets.receive() => self.receive(arrival.ok_or(LOST)?),
             () = self.shared.wake.notified() => Ok(()),
             () = wait_until(deadline) => {
                 Ok(self.rtc.handle_input(Input::Timeout(Instant::now()))?)
@@ -639,10 +651,10 @@ impl<'a> Connection<'a> {
                 });
                 self.emit(HostEvent::Connected { relayed })
             }
-            Event::Closed => Err(Finished),
+            Event::Closed => Err(LOST),
             // Before connecting it only means that no pair works yet.
             Event::IceConnectionStateChange(IceConnectionState::Disconnected) if self.connected => {
-                Err(Finished)
+                Err(LOST)
             }
             Event::EgressBitrateEstimate(BweKind::Twcc { estimate, .. }) => {
                 self.video.set_estimate(Instant::now(), estimate);
@@ -826,6 +838,24 @@ mod tests {
             HostEvent::Bandwidth(2),
         ];
         assert_eq!(events.queue, expected);
+    }
+
+    #[test]
+    fn the_reason_of_the_ending_survives_a_panic() {
+        for ending in [Ending::Lost, Ending::WrongKey] {
+            let shared = Arc::new(Shared::new());
+            let inside = shared.clone();
+            let thread = thread::spawn(move || {
+                let _farewell = Farewell(&inside);
+                inside.events().ending = ending;
+                panic!("on purpose");
+            });
+            assert!(thread.join().is_err());
+            let mut events = shared.events();
+            assert!(events.finished);
+            let last = events.queue.pop_back();
+            assert_eq!(last, Some(HostEvent::Disconnected(ending)));
+        }
     }
 
     #[test]

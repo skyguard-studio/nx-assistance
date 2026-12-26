@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use common::{Connected, Seen, Technician, frame};
 use nx_protocol::MAX_CHANNEL_BYTES;
-use nx_transport::{Channel, HostEvent, HostPeer, TestNet, TransportError};
+use nx_transport::{Channel, Ending, HostEvent, HostPeer, TestNet, TransportError};
 use tokio::sync::{Mutex, MutexGuard};
 
 const LOOPBACK: TestNet = TestNet {
@@ -87,7 +87,7 @@ async fn stream(host: &mut HostPeer, bytes: usize, time: Duration) -> Vec<Instan
             }
             event = host.next_event() => match event.expect("still connected") {
                 HostEvent::KeyframeRequested => keyframe = true,
-                HostEvent::Disconnected => panic!("disconnected"),
+                HostEvent::Disconnected(_) => panic!("disconnected"),
                 _ => {}
             }
         }
@@ -170,7 +170,8 @@ async fn wrong_fingerprint_never_connects() {
             !matches!(event, HostEvent::Connected { .. } | HostEvent::Data(..)),
             "{event:?}"
         );
-        if event == HostEvent::Disconnected {
+        if let HostEvent::Disconnected(ending) = event {
+            assert_eq!(ending, Ending::WrongKey);
             closed_after = Some(start.elapsed());
         }
     }
@@ -183,6 +184,28 @@ async fn wrong_fingerprint_never_connects() {
             !matches!(seen, Seen::Open | Seen::Data(..) | Seen::Frame(_)),
             "something reached a technician that was not verified"
         );
+    }
+}
+
+/// It has read the offer, as the server can, and gets here first. The technician
+/// arrives while the connection is ending, and changes nothing.
+#[tokio::test]
+async fn whoever_has_another_key_is_told_from_a_lost_connection() {
+    let _turn = turn().await;
+    let (technician, offer) = Technician::new().await;
+    let impostor = Technician::impostor(&offer).await;
+    let (mut host, answer) = HostPeer::accept_with(&offer, &[], LOOPBACK).await.unwrap();
+    host.send(Channel::Control, b"secret".to_vec()).unwrap();
+    host.send_video(frame(0, true, 1_000));
+    let mut impostor = impostor.start(&answer);
+    let event = next_event(&mut host).await;
+    assert_eq!(event, HostEvent::Disconnected(Ending::WrongKey));
+    assert_eq!(host.next_event().await, None);
+
+    let mut technician = technician.start(&answer);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    for seen in [&mut impostor.seen, &mut technician.seen] {
+        assert!(seen.try_recv().is_err(), "somebody got in");
     }
 }
 
@@ -410,7 +433,7 @@ async fn discarded_frames_leave_room_for_the_next() {
 }
 
 #[derive(Debug)]
-enum Ending {
+enum Way {
     Close,
     Drop,
     TechnicianLeaves,
@@ -425,7 +448,7 @@ async fn waiting_for_readiness_stops_with_the_connection() {
         rate_bps: Some(200_000),
         ..LOOPBACK
     };
-    for ending in [Ending::Close, Ending::Drop, Ending::TechnicianLeaves] {
+    for ending in [Way::Close, Way::Drop, Way::TechnicianLeaves] {
         let (mut host, technician) = connect(net).await;
         let video = host.video_sender();
         host.send_video(frame(0, true, 10_000_000));
@@ -436,11 +459,12 @@ async fn waiting_for_readiness_stops_with_the_connection() {
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!waiting.is_finished(), "{ending:?}: did not wait");
         match ending {
-            Ending::Close => host.close().await,
-            Ending::Drop => drop(host),
-            Ending::TechnicianLeaves => {
+            Way::Close => host.close().await,
+            Way::Drop => drop(host),
+            Way::TechnicianLeaves => {
                 drop(technician);
-                while next_event_within(&mut host, 2 * PATIENCE).await != HostEvent::Disconnected {}
+                let lost = HostEvent::Disconnected(Ending::Lost);
+                while next_event_within(&mut host, 2 * PATIENCE).await != lost {}
             }
         }
         assert!(!finish(waiting).await, "{ending:?}");
@@ -607,7 +631,7 @@ async fn technician_leaving_ends_the_connection() {
     let start = Instant::now();
     loop {
         let event = tokio::time::timeout(2 * PATIENCE, host.next_event()).await;
-        if event.expect("noticed in 10 s") == Some(HostEvent::Disconnected) {
+        if event.expect("noticed in 10 s") == Some(HostEvent::Disconnected(Ending::Lost)) {
             break;
         }
     }

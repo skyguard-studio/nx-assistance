@@ -7,7 +7,7 @@ use str0m::change::{SdpAnswer, SdpPendingOffer};
 use str0m::channel::{ChannelConfig, ChannelId, Reliability};
 use str0m::media::{Direction, KeyframeRequestKind, MediaKind};
 use str0m::net::{Protocol, Receive};
-use str0m::{Candidate, Event, Input, Output, Rtc, RtcConfig};
+use str0m::{Candidate, Event, IceCreds, Input, Output, Rtc, RtcConfig};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 
@@ -30,6 +30,7 @@ pub struct ReceivedFrame {
 
 pub struct Technician {
     rtc: Rtc,
+    offer: String,
     pending: SdpPendingOffer,
     socket: UdpSocket,
     same_address: std::net::UdpSocket,
@@ -61,6 +62,21 @@ impl Technician {
         Self::with(base_config(), labels).await
     }
 
+    /// Somebody who has read that offer, and can take the place of whoever made
+    /// it in everything but its key.
+    pub async fn impostor(offer: &str) -> Self {
+        let value = |name| {
+            let line = offer.lines().find_map(|line| line.strip_prefix(name));
+            line.expect(name).to_owned()
+        };
+        let credentials = IceCreds {
+            ufrag: value("a=ice-ufrag:"),
+            pass: value("a=ice-pwd:"),
+        };
+        let config = base_config().set_local_ice_credentials(credentials);
+        Self::with(config, &[]).await.0
+    }
+
     async fn with(config: RtcConfig, extra: &[&str]) -> (Self, String) {
         let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         socket.set_nonblocking(true).unwrap();
@@ -82,17 +98,20 @@ impl Technician {
             changes.add_channel(label.to_string());
         }
         let (offer, pending) = changes.apply().unwrap();
+        let offer = offer.to_sdp_string();
         let technician = Self {
             rtc,
+            offer: offer.clone(),
             pending,
             socket,
             same_address,
         };
-        (technician, offer.to_sdp_string())
+        (technician, offer)
     }
 
     pub fn start(mut self, answer: &str) -> Connected {
-        let answer = SdpAnswer::from_sdp_string(answer).unwrap();
+        let answer = with_names_of(&self.offer, answer);
+        let answer = SdpAnswer::from_sdp_string(&answer).unwrap();
         self.rtc
             .sdp_api()
             .accept_answer(self.pending, answer)
@@ -106,6 +125,18 @@ impl Technician {
             same_address: self.same_address,
         }
     }
+}
+
+/// The answer to another offer, as if it were to this one. Both have the same
+/// sections, and only their names differ. It changes nothing in one to this.
+fn with_names_of(offer: &str, answer: &str) -> String {
+    let is_name = |line: &&str| line.starts_with("a=mid:") || line.starts_with("a=group:");
+    let mut names = offer.lines().filter(is_name);
+    let lines = answer.lines().map(|line| match is_name(&line) {
+        true => names.next().expect("as many sections"),
+        false => line,
+    });
+    lines.flat_map(|line| [line, "\r\n"]).collect()
 }
 
 impl Connected {

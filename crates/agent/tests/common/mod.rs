@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 use std::cell::RefCell;
+use std::io::{self, Write};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self as blocking, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -51,14 +52,49 @@ pub const LOOPBACK: TestNet = TestNet {
 
 /// Real seconds that a whole test may last.
 const PATIENCE: Duration = Duration::from_secs(20);
+/// For it to end by itself after that.
+const GRACE: Duration = Duration::from_secs(5);
 /// Real time after which something that should not happen did not.
 const QUIET: Duration = Duration::from_millis(200);
 
 // --- Time ------------------------------------------------------------------
 
+/// Rings when a test lasts too long, from a thread of its own.
+struct Alarm {
+    ringing: watch::Receiver<()>,
+    _until_dropped: blocking::Sender<()>,
+}
+
+impl Alarm {
+    fn set() -> Self {
+        let (ring, ringing) = watch::channel(());
+        let (until_dropped, dropped) = blocking::channel::<()>();
+        let test = thread::current().name().unwrap_or("a test").to_owned();
+        let expires = move |time| dropped.recv_timeout(time) == Err(RecvTimeoutError::Timeout);
+        thread::spawn(move || {
+            if !expires(PATIENCE) {
+                return;
+            }
+            // Every wait of the test fails.
+            drop(ring);
+            if expires(GRACE) {
+                // Not even that: something blocks its thread, and nothing else
+                // can stop it. Not with `eprintln`, which would be captured.
+                let _ = writeln!(io::stderr(), "\n*** {test} is blocked: all tests stop ***");
+                std::process::exit(101);
+            }
+        });
+        Self {
+            ringing,
+            _until_dropped: until_dropped,
+        }
+    }
+}
+
 thread_local! {
-    /// Each test has its own thread, and so its own alarm.
-    static ALARM: RefCell<Option<watch::Receiver<()>>> = const { RefCell::new(None) };
+    /// Each test has its own thread, and so its own alarm. It outlives the
+    /// runtime, whose end may block too.
+    static ALARM: RefCell<Option<Alarm>> = const { RefCell::new(None) };
 }
 
 /// Tokio's paused clock jumps ahead whenever it has nothing to do, also while
@@ -68,22 +104,25 @@ thread_local! {
 pub struct Frozen(#[allow(dead_code)] blocking::Sender<()>);
 
 pub fn freeze() -> Frozen {
+    set_alarm();
     let (hold, held) = blocking::channel::<()>();
-    let (ring, alarm) = watch::channel(());
-    ALARM.set(Some(alarm));
     tokio::task::spawn_blocking(move || {
-        if held.recv_timeout(PATIENCE) == Err(RecvTimeoutError::Timeout) {
-            drop(ring);
-            let _ = held.recv();
-        }
+        let _ = held.recv();
     });
     Frozen(hold)
+}
+
+/// For the tests where time is real.
+pub fn set_alarm() {
+    ALARM.set(Some(Alarm::set()));
 }
 
 /// Every wait goes through here: 20 real seconds after the start of the test it
 /// fails, instead of waiting for ever.
 pub async fn within<T>(work: impl Future<Output = T>) -> T {
-    let mut alarm = ALARM.with_borrow(Clone::clone).expect("call freeze first");
+    let mut alarm = ALARM
+        .with_borrow(|alarm| alarm.as_ref().map(|alarm| alarm.ringing.clone()))
+        .expect("call freeze first");
     tokio::select! {
         biased;
         _ = alarm.changed() => panic!("nothing arrived"),
@@ -360,6 +399,17 @@ impl InputSink for Journal {
     }
 }
 
+/// A journal that also does something with each event, such as failing.
+struct Reacting<F>(Journal, F);
+
+impl<F: FnMut(&InputEvent) + Send> InputSink for Reacting<F> {
+    fn apply(&mut self, e: &InputEvent) -> Result<(), InputError> {
+        let result = self.0.apply(e);
+        self.1(e);
+        result
+    }
+}
+
 /// How the simulated screen behaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scene {
@@ -445,14 +495,25 @@ impl Agent {
     }
 
     pub fn with(address: ServerAddress, scene: Scene, net: TestNet) -> Self {
+        Self::reacting(address, scene, net, |_| {})
+    }
+
+    /// Its mouse and keyboard do that with each event, once it is in the journal.
+    pub fn reacting(
+        address: ServerAddress,
+        scene: Scene,
+        net: TestNet,
+        react: impl FnMut(&InputEvent) + Send + 'static,
+    ) -> Self {
         let journal = Journal::default();
+        let input = Box::new(Reacting(journal.clone(), react));
         let screen = Arc::new(FakeScreen {
             scene,
             runs: AtomicUsize::new(0),
             ended: AtomicUsize::new(0),
             bandwidth: AtomicU32::new(0),
         });
-        let config = AgentConfig::new(address, screen.clone(), Box::new(journal.clone()));
+        let config = AgentConfig::new(address, screen.clone(), input);
         let (commands, events) = spawn(config.simulated(net));
         Self {
             commands,
@@ -581,6 +642,15 @@ pub struct Media {
 
 impl Media {
     pub async fn new() -> Self {
+        Self::with(None).await
+    }
+
+    /// Somebody who read that offer, but does not hold its key.
+    pub async fn impostor(offer: &str) -> Self {
+        Self::with(Some(offer.to_owned())).await
+    }
+
+    async fn with(stolen: Option<String>) -> Self {
         let (offer_tx, offer) = oneshot::channel();
         let (answer_tx, answer) = oneshot::channel::<String>();
         let (orders, mut orders_rx) = mpsc::unbounded_channel::<(String, Vec<u8>)>();
@@ -591,7 +661,10 @@ impl Media {
                 .build()
                 .unwrap();
             runtime.block_on(async move {
-                let (technician, offer) = webrtc::Technician::new().await;
+                let (technician, offer) = match stolen {
+                    None => webrtc::Technician::new().await,
+                    Some(offer) => (webrtc::Technician::impostor(&offer).await, offer),
+                };
                 offer_tx.send(offer).unwrap();
                 let Ok(answer) = answer.await else { return };
                 let mut connected = technician.start(&answer);

@@ -76,10 +76,17 @@ async fn server_swapping_sdp_ends_with_security() {
     let request = agent.request().await;
     agent.accept(request, true).await;
     let mut answer = wire.relayed_by_agent().await;
+    // The server can read it: 9 bytes, the body, and 32 more.
+    let read: Answer = decode_signal(&answer[9..answer.len() - 32]).unwrap();
     swap_fingerprint(&mut answer);
     assert_eq!(channel.open(&answer), Err(TrustError::InvalidMessage));
     wire.send(&FromServer::PeerLeft).await;
     agent.silent().await;
+    // So the server takes the place of the technician, with its own key.
+    let mut server_itself = Media::impostor(&media.offer).await;
+    server_itself.connect(&read.sdp);
+    assert_eq!(agent.ended().await, EndReason::Security);
+    assert!(!server_itself.saw_anything(), "it saw the screen");
 
     // Anything after a valid offer: while the person decides...
     let altered = |message: &[u8]| {

@@ -264,6 +264,26 @@ async fn an_unusable_offer_ends_with_security() {
     assert_eq!(agent.journal.all(), [InputEvent::ReleaseAll]);
 }
 
+/// As the server can do: it has read the offer and the answer, and it gets
+/// there before the technician.
+#[tokio::test(start_paused = true)]
+async fn whoever_has_another_key_ends_with_security() {
+    let _frozen = freeze();
+    let server = RealServer::start().await;
+    let agent = Agent::start(server.address());
+    let (mut session, answer) = Session::accepted(server, agent, true).await;
+    let mut impostor = Media::impostor(&session.media.offer).await;
+    impostor.connect(&answer);
+    // Without a `Started` before.
+    assert_eq!(session.agent.ended().await, EndReason::Security);
+    session.media.connect(&answer);
+    session.agent.silent().await;
+    assert!(!impostor.saw_anything(), "somebody got in");
+    assert!(!session.media.saw_anything(), "it came too late");
+    // And the person can try again.
+    session.agent.new_code().await;
+}
+
 // --- What a session survives -------------------------------------------------
 
 #[tokio::test(start_paused = true)]

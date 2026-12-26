@@ -8,7 +8,7 @@ use nx_protocol::{
     Answer, ControlMessage, EndReason, FromServer, IceServer, InputEvent, Permissions,
     decode_channel, encode,
 };
-use nx_transport::{Channel, HostEvent, HostPeer, TransportError};
+use nx_transport::{Channel, Ending, HostEvent, HostPeer, TransportError};
 use nx_trust::{Kind, SecureChannel};
 use tokio::time::timeout;
 use tracing::{info, warn};
@@ -194,7 +194,13 @@ impl Session<'_, '_> {
                     }
                     Some(HostEvent::KeyframeRequested) => self.video.want_keyframe(),
                     Some(HostEvent::Bandwidth(bps)) => self.video.set_bandwidth(bps),
-                    Some(HostEvent::Disconnected) | None => return EndReason::ConnectionLost,
+                    // Somebody else answered in the technician's place.
+                    Some(HostEvent::Disconnected(Ending::WrongKey)) => {
+                        return EndReason::Security;
+                    }
+                    Some(HostEvent::Disconnected(Ending::Lost)) | None => {
+                        return EndReason::ConnectionLost;
+                    }
                 },
                 message = next_of(&mut self.signal) => {
                     if let Err(reason) = self.hear_server(message) {

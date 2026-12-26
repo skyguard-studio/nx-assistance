@@ -56,7 +56,7 @@ async fn connect_with(
         let event = tokio::time::timeout(PATIENCE, host.next_event()).await;
         match event.expect("it connects in time").unwrap() {
             HostEvent::Connected { relayed } => break relayed,
-            HostEvent::Disconnected => panic!("disconnected"),
+            HostEvent::Disconnected(_) => panic!("disconnected"),
             _ => {}
         }
     };
@@ -112,7 +112,7 @@ async fn stream(
             }
             event = host.next_event() => match event.expect("still connected") {
                 HostEvent::KeyframeRequested => keyframe = true,
-                HostEvent::Disconnected => panic!("disconnected"),
+                HostEvent::Disconnected(_) => panic!("disconnected"),
                 _ => {}
             }
         }

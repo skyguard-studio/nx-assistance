@@ -404,6 +404,19 @@ Con dos rondas, `software` y `loss` parecían algo peores, así que se hicieron 
 - **`loss`** varía mucho de una vez a otra: su p95 va de 179 a 247 ms antes y de 167 a 233 después, con medias de 203 y 199.
 - **`internet`** sale hoy de 127 a 137 ms también con el código de antes, cuando la Tarea 5b midió de 121 a 129. No es por este cambio. La causa no se buscó. Queda poco margen hasta los 140.
 
+Tras la revisión cambió el bucle (abajo se explica qué), así que se midió de nuevo, alternando, `aadf268` ("antes") contra la versión corregida. Sigue igual:
+
+| Ejecución | Clics p50 / p95 / máx. | Cualquier instante p50 / p95 / máx. | Tiempo con más de 250 ms | fps | Parada | Keyframe (KB) | Etapa de WebView2, p50 |
+|---|---|---|---|---|---|---|---|
+| `lan` antes 1 | 71,0 / 83,0 / 83,8 | 60,2 / 77,9 / 95,8 | 0 % | 57,3 | 97 | 151 | 20,6 |
+| `lan` antes 2 | 68,9 / 81,9 / 83,7 | 58,6 / 76,8 / 95,3 | 0 % | 57,1 | 97 | 147 | 19,1 |
+| `lan` después 1 | 70,4 / 83,0 / 83,8 | 60,2 / 77,7 / 95,9 | 0 % | 57,6 | 95 | 152 | 20,0 |
+| `lan` después 2 | 68,5 / 83,0 / 83,8 | 58,1 / 75,9 / 94,9 | 0 % | 57,0 | 100 | 149 | 17,8 |
+| `internet` antes 1 | 114,2 / 134,4 / 138,6 | 86,8 / 103,2 / 122,5 | 0 % | 57,7 | 74 | 174 | 26,8 |
+| `internet` antes 2 | 119,2 / 134,7 / 138,9 | 88,6 / 105,4 / 125,1 | 0 % | 57,9 | 80 | 140 | 27,9 |
+| `internet` después 1 | 112,5 / 132,8 / 138,3 | 83,0 / 100,1 / 119,9 | 0 % | 56,3 | 74 | 174 | 22,7 |
+| `internet` después 2 | 116,5 / 135,7 / 139,1 | 87,4 / 103,1 / 120,3 | 0 % | 59,7 | 62 | 173 | 27,7 |
+
 ### La pantalla quieta
 
 Una pantalla llena de texto, a 1080p y 10 Mbps, con los codificadores reales y una conexión simulada de 12,5 Mbps. Tres ejecuciones de cada uno, casi idénticas:
@@ -414,9 +427,44 @@ Una pantalla llena de texto, a 1080p y 10 Mbps, con los codificadores reales y u
 | Nítida (38 dB por hardware, 34 por software) | a los 1,17 s | a los 0,95 o 0,96 s |
 | Última imagen enviada | a los 1,17 s, con 38 dB | a los 1,17 s, con 36 dB |
 | Imágenes hasta parar | 54 | 59 |
-| **Cursor de texto que parpadea dos veces por segundo** (4 cambios) | 4,9 imágenes/s, 680 kbps | 4,0 imágenes/s, 7 kbps |
 
-Por hardware, cada cambio cuesta unos 21 KB de media aunque sean 32 píxeles. Es probable que el codificador de AMD gaste en el resto de la imagen los bits que le sobran, pero no se comprobó.
+La primera versión limitaba las repeticiones por tiempo, y en una red lenta, o que se frenaba, la pantalla podía quedar borrosa para siempre. Ahora las limita lo que de verdad se envió: hasta 30 veces lo que ocupó el cambio, con un máximo de 20 Mbit. Además hay un tope de 5 minutos para una pantalla entera, y menos para un cambio menor. La misma pantalla de texto, con la conexión simulada. La nitidez es la de la última imagen; los KB y el tiempo se cuentan desde el último cambio, y después no se envía nada más:
+
+| Capacidad de la red | Hardware, antes | Hardware, ahora | Software, antes | Software, ahora |
+|---|---|---|---|---|
+| Página nueva a 12,5 Mbps; la red baja a 0,4 durante 2,5 s y vuelve | 19,5 dB | 38,2 dB, 1010 KB, 3,5 s | 22,7 dB | 36,2 dB, 1080 KB, 4,0 s |
+| 4 Mbps, y 1 desde los 0,8 s | 22,8 dB | 36,4 dB, 1558 KB, 22,0 s | 23,3 dB | 35,7 dB, 1277 KB, 15,0 s |
+| 12,5 Mbps, y 2 desde los 0,6 s | 26,6 dB | 37,3 dB, 1336 KB, 7,6 s | 28,5 dB | 36,4 dB, 1078 KB, 5,3 s |
+| Texto que se desplaza durante 1 s, a 5 Mbps | 27,5 a 28,4 dB | 36,7 dB, 1585 KB, 5,5 s | 35,5 dB | 35,5 dB, 1314 KB, 3,3 s |
+| 12,5 Mbps constantes | 38 dB | 38 dB, 1217 KB, 1,28 s | 36 dB | 36 dB, 1063 KB, 1,15 s |
+| 5 Mbps | sin medir | 36,8 dB, 1436 KB, 4,3 s | sin medir | 35,7 dB, 1220 KB, 3,1 s |
+| 2 Mbps | 32,5 dB | 36,5 dB, 1600 KB, 12,1 s | 35,6 dB | 35,6 dB, 1249 KB, 7,7 s |
+| 1 Mbps | 30,6 dB | 36,5 dB, 1647 KB, 24,9 s | 35,7 dB | 35,7 dB, 1275 KB, 15,9 s |
+| 0,5 Mbps | sin medir | 36,4 dB, 1676 KB, 50,3 s | sin medir | 35,6 dB, 1282 KB, 27,8 s |
+| 0,375 Mbps, con la que el codificador ya está en su mínimo de 300 kbps | sin medir | 36,5 dB, 1701 KB, 67,9 s | sin medir | 35,7 dB, 1287 KB, 35,9 s |
+
+Los "antes" son los de la revisión del código, con el mismo método, menos los de 12,5 Mbps, que son los de la tabla anterior. Aquella conexión simulada daba a las imágenes toda su capacidad; esta, el 85 %, como la de verdad, y por eso tarda algo más con las mismas imágenes. Por hardware tarda más porque el codificador de AMD, con la pantalla quieta, solo usa unos dos tercios de lo que se le permite. Con menos de 0,375 Mbps no hay ninguna medida válida.
+
+**Un cursor de texto que parpadea**: 19 cambios de 32 píxeles, uno cada 500 ms, sobre una pantalla ya nítida. Son las imágenes y los KB de los 19 juntos, y la nitidez al final:
+
+| Capacidad de la red | Hardware | Software |
+|---|---|---|
+| 12,5 Mbps | 24 imágenes, 410 KB, 43,6 dB | 19 imágenes, 4 KB, 36,4 dB |
+| 5 Mbps | 32 imágenes, 250 KB, 39,6 dB | 19 imágenes, 4 KB, 35,7 dB |
+| 2,5 Mbps | 34 imágenes, 135 KB, 38,3 dB | 19 imágenes, 4 KB, 35,7 dB |
+| 1 Mbps | 47 imágenes, 65 KB, 37,2 dB | 19 imágenes, 4 KB, 35,7 dB |
+
+Antes, por hardware, eran 24, 28, 90 y 233 imágenes. Cada parpadeo cuesta de 21 KB a 12,5 Mbps a 3,5 KB a 1 Mbps. Es probable que el codificador de AMD gaste en el resto de la imagen los bits que le sobran, pero no se comprobó.
+
+**Un cursor del mouse animado**, con una forma nueva cada 50 ms, por una conexión de 1 Mbps en una sesión entera y con imágenes simuladas de 1500 bytes. Las formas usan ahora como mucho un décimo del bitrate, y solo espera la última:
+
+| Imágenes por segundo | Antes | Ahora |
+|---|---|---|
+| Sin cursor animado | 61 / 61 | 59 |
+| Formas de 32 × 32 | 12,7 / 14,5 | 47 |
+| Formas de 48 × 48 | 11,0 / 12,8 | 33 |
+
+Antes, con las de 48 × 48, la última posición llegaba 5,9 s tarde; ahora no se retrasa. Con imágenes que se ajustan al bitrate, como hace el codificador, son 57 por segundo, y a 3 Mbps, 59. Cada forma de 48 × 48 ocupa la conexión unos 74 ms a 1 Mbps, y mientras dura la animación la estimación de la red baja de unos 840 kbps a entre 300 y 600.
 
 En una sesión entera, con el servidor y un técnico de prueba por 127.0.0.1 y una ventana propia con texto sobre toda la pantalla, la última imagen llegó de 1,7 a 2,4 s después de conectar (cuatro veces). Tarda más porque empieza a 3,2 Mbps y no a 10.
 

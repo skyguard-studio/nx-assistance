@@ -1,7 +1,10 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
+use futures_util::FutureExt;
+
 use super::*;
+use crate::board::Board;
 
 const MS: Duration = Duration::from_millis(1);
 const SECOND: Duration = Duration::from_secs(1);
@@ -18,6 +21,8 @@ struct Picture {
     size: (u32, u32),
     /// How many times it has to be repeated until it is sharp. `None` for ever.
     repeats: Option<u32>,
+    /// The bytes that those repetitions have to take, besides.
+    needs: usize,
     bytes: usize,
 }
 
@@ -27,7 +32,18 @@ fn screen(id: u32) -> Picture {
         id,
         size: SMALL,
         repeats: Some(60),
+        needs: 0,
         bytes: 150_000,
+    }
+}
+
+/// A new screen full of text, with what the hardware needs for a real one. How
+/// long that is depends on the bitrate.
+fn page(id: u32) -> Picture {
+    Picture {
+        repeats: Some(0),
+        needs: 1_600_000,
+        ..screen(id)
     }
 }
 
@@ -51,6 +67,20 @@ fn shape(id: u32) -> ControlMessage {
     }
 }
 
+/// One of the largest, of 9 KB.
+fn large_shape(id: u32) -> ControlMessage {
+    ControlMessage::CursorShape {
+        id,
+        w: 48,
+        h: 48,
+        hot_x: 0,
+        hot_y: 0,
+        rgba: vec![0; LARGE_SHAPE],
+    }
+}
+
+const LARGE_SHAPE: usize = 48 * 48 * 4;
+
 fn position(shape_id: u32, x: u16) -> ControlMessage {
     ControlMessage::Cursor {
         x,
@@ -66,6 +96,8 @@ enum Event {
     Protects(bool),
     WantsKeyframe,
     Estimates(u32),
+    /// Nothing leaves for so long.
+    Stalls(Duration),
 }
 
 /// Everything that the loop does, in order.
@@ -83,7 +115,8 @@ enum Did {
         /// How old the time that it carries is.
         age: Duration,
     },
-    Sent,
+    /// With so many bytes.
+    Sent(usize),
     Told(ControlMessage),
 }
 
@@ -97,16 +130,20 @@ struct Stage {
     /// What each image takes to leave, and when the last one will have left.
     leaving: Duration,
     free_at: Instant,
+    stalled_until: Instant,
     keyframe: bool,
     bandwidth: Option<u32>,
+    bitrate: u32,
+    /// The bytes of each repeated image, if not its share of the bitrate.
+    repetition: Option<usize>,
     relayed: bool,
     hardware: bool,
     /// How many of the next images the encoder skips.
     skips: u32,
     /// Which image fails, counting them all.
     fails_at: Option<usize>,
-    /// The image being repeated, and how many times are left.
-    current: Option<(u32, Option<u32>)>,
+    /// The image being repeated, how many times are left, and the bytes.
+    current: Option<(u32, Option<u32>, usize)>,
     log: Vec<(Duration, Did)>,
 }
 
@@ -128,6 +165,9 @@ impl Stage {
             match event {
                 Event::WantsKeyframe if *at <= elapsed => self.keyframe = true,
                 Event::Estimates(bps) if *at <= elapsed => self.bandwidth = Some(*bps),
+                Event::Stalls(time) if *at <= elapsed => {
+                    self.stalled_until = self.start + *at + *time;
+                }
                 _ => return true,
             }
             false
@@ -138,7 +178,7 @@ impl Stage {
 impl Line for Set {
     fn wait_ready(&self) -> bool {
         let mut stage = self.0.borrow_mut();
-        let ready_at = stage.free_at.min(stage.end);
+        let ready_at = stage.free_at.max(stage.stalled_until).min(stage.end);
         let wait = ready_at.saturating_duration_since(stage.now);
         stage.pass(wait);
         let ready = stage.now < stage.end;
@@ -153,7 +193,7 @@ impl Line for Set {
         assert!(!frame.annex_b.is_empty());
         assert!(stage.free_at <= stage.now, "another image is waiting");
         stage.free_at = stage.now + stage.leaving;
-        stage.did(Did::Sent);
+        stage.did(Did::Sent(frame.annex_b.len()));
     }
 
     fn tell(&self, message: ControlMessage) {
@@ -190,7 +230,12 @@ impl Works for Crew<'_> {
         // Looking takes some time, even if there is something.
         stage.pass(Duration::from_micros(10));
         let until = stage.now + patience;
-        let is_seen = |event: &Event| !matches!(event, Event::WantsKeyframe | Event::Estimates(_));
+        let is_seen = |event: &Event| {
+            matches!(
+                event,
+                Event::Shows(_) | Event::Points(_) | Event::Protects(_)
+            )
+        };
         let next = stage.events.iter().position(|(_, event)| is_seen(event));
         let at = next.map(|i| stage.start + stage.events[i].0);
         let wait = at.unwrap_or(until).min(until);
@@ -225,12 +270,16 @@ impl Works for Crew<'_> {
     }
 
     fn open(&mut self, size: (u32, u32), bitrate_bps: u32) -> Result<(), MediaError> {
-        self.0.0.borrow_mut().did(Did::Opened(size, bitrate_bps));
+        let mut stage = self.0.0.borrow_mut();
+        stage.did(Did::Opened(size, bitrate_bps));
+        stage.bitrate = bitrate_bps;
         Ok(())
     }
 
     fn set_bitrate(&mut self, bps: u32) -> Result<(), MediaError> {
-        self.0.0.borrow_mut().did(Did::SetBitrate(bps));
+        let mut stage = self.0.0.borrow_mut();
+        stage.did(Did::SetBitrate(bps));
+        stage.bitrate = bps;
         Ok(())
     }
 
@@ -249,9 +298,11 @@ impl Works for Crew<'_> {
             age: stage.now - *captured_at,
         };
         stage.did(did);
-        let count = stage.log.iter().filter(|(_, did)| is_image(did)).count();
-        if stage.fails_at == Some(count) {
-            return Err(MediaError::EncoderStalled);
+        if let Some(nth) = stage.fails_at {
+            let count = stage.log.iter().filter(|(_, did)| is_image(did)).count();
+            if count == nth {
+                return Err(MediaError::EncoderStalled);
+            }
         }
         stage.pass(ENCODING);
         if stage.skips > 0 {
@@ -260,21 +311,26 @@ impl Works for Crew<'_> {
         }
         let same = stage
             .current
-            .filter(|(id, _)| *id == picture.id && !keyframe);
-        let left = match same {
-            Some((_, left)) => left.map(|left| left.saturating_sub(1)),
-            None if keyframe => screen(0).repeats,
-            None => picture.repeats,
+            .filter(|(id, ..)| *id == picture.id && !keyframe);
+        let share = stage.bitrate as usize / 8 / 60;
+        let repetition = stage.repetition.unwrap_or(share);
+        let (bytes, left, needs) = match same {
+            Some((_, left, needs)) => (
+                repetition,
+                left.map(|left| left.saturating_sub(1)),
+                needs.saturating_sub(repetition),
+            ),
+            None if keyframe => (picture.bytes, screen(0).repeats, 0),
+            None => (picture.bytes, picture.repeats, picture.needs),
         };
-        stage.current = Some((picture.id, left));
-        let bytes = if same.is_some() { 1_000 } else { picture.bytes };
+        stage.current = Some((picture.id, left, needs));
         Ok(Some(Encoded {
             frame: EncodedFrame {
                 annex_b: vec![0; bytes],
                 keyframe,
                 captured_at: *captured_at,
             },
-            sharp: left == Some(0),
+            sharp: left == Some(0) && needs == 0,
         }))
     }
 
@@ -298,8 +354,11 @@ fn stage(events: impl IntoIterator<Item = (Duration, Event)>) -> Stage {
         events: events.into(),
         leaving: 5 * MS,
         free_at: start,
+        stalled_until: start,
         keyframe: false,
         bandwidth: None,
+        bitrate: 0,
+        repetition: None,
         relayed: false,
         hardware: true,
         skips: 0,
@@ -335,6 +394,20 @@ impl Story {
             _ => None,
         };
         self.log.iter().filter_map(image).collect()
+    }
+
+    /// The bytes of the repeated images that left.
+    fn repeated(&self) -> usize {
+        let mut repeated = false;
+        let mut bytes = 0;
+        for (_, did) in &self.log {
+            match did {
+                Did::Encoded { again, .. } => repeated = *again,
+                Did::Sent(size) if repeated => bytes += size,
+                _ => {}
+            }
+        }
+        bytes
     }
 
     fn told(&self) -> Vec<(Duration, ControlMessage)> {
@@ -472,34 +545,166 @@ fn a_still_screen_gets_sharp_and_then_nothing_else_is_done() {
     assert_eq!(story.result, Ok(()));
 }
 
+/// What happens to the line while a page gets sharp.
+fn troubles() -> [(&'static str, Vec<(Duration, Event)>); 5] {
+    let estimates = |ms, bps| (ms * MS, Event::Estimates(bps));
+    [
+        ("nothing", vec![]),
+        ("it was slower", vec![estimates(800, 1_000_000)]),
+        (
+            "it falls",
+            vec![estimates(1, TEN_MBPS), estimates(600, 2_000_000)],
+        ),
+        (
+            "it falls for a while",
+            vec![
+                estimates(1, TEN_MBPS),
+                estimates(100, 400_000),
+                estimates(2_600, TEN_MBPS),
+            ],
+        ),
+        (
+            "it stalls",
+            vec![
+                estimates(1, TEN_MBPS),
+                (300 * MS, Event::Stalls(20 * SECOND)),
+            ],
+        ),
+    ]
+}
+
+#[test]
+fn a_page_gets_sharp_whatever_happens_to_the_line() {
+    for (what, mut events) in troubles() {
+        events.push((MS, Event::Shows(page(1))));
+        let mut stage = stage(events);
+        stage.end = stage.start + 90 * SECOND;
+        let story = stage.play();
+        let bytes = story.repeated();
+        // The last one may be larger than what was missing.
+        let enough = page(1).needs..page(1).needs + 22_000;
+        assert!(enough.contains(&bytes), "{what}: {bytes} bytes");
+    }
+}
+
 #[test]
 fn repeating_has_a_limit_with_an_encoder_that_never_says_sharp() {
-    let endless = Picture {
-        repeats: None,
-        ..screen(1)
-    };
-    // The estimate, the bytes of the image, and until when it may be repeated.
-    for (estimate, bytes, limit) in [
-        (TEN_MBPS, 300_000, 2_100 * MS),
-        (TEN_MBPS, 30_000_000, 2_100 * MS),
-        (TEN_MBPS, 100, 100 * MS),
-        (1_250_000, 30_000, 5 * SECOND),
-        (0, 30_000_000, 31 * SECOND),
+    const MOST: usize = ENOUGH_BITS as usize / 8;
+    // The first bytes of the image, and those of all its repetitions.
+    for (first, most) in [
+        (100, 3_000),
+        (30_000, 900_000),
+        (150_000, MOST),
+        (30_000_000, MOST),
     ] {
-        let picture = Picture { bytes, ..endless };
-        let events = [
-            (MS, Event::Estimates(estimate)),
-            (2 * MS, Event::Shows(picture)),
-        ];
-        let mut stage = stage(events);
-        stage.end = stage.start + 60 * SECOND;
+        for (what, mut events) in troubles() {
+            let endless = Picture {
+                repeats: None,
+                bytes: first,
+                ..screen(1)
+            };
+            events.push((2 * MS, Event::Shows(endless)));
+            let mut stage = stage(events);
+            stage.end = stage.start + 200 * SECOND;
+            let bytes = stage.play().repeated();
+            assert!(
+                (most..most + 22_000).contains(&bytes),
+                "{what}, {first} bytes: {bytes} more"
+            );
+        }
+    }
+}
+
+#[test]
+fn many_large_changes_are_repeated_as_much_as_one() {
+    let endless = |i| Picture {
+        repeats: None,
+        ..screen(i)
+    };
+    let changes = (0..60).map(|i| (16 * MS * i, Event::Shows(endless(i))));
+    let mut stage = stage(changes);
+    stage.end = stage.start + 60 * SECOND;
+    let bytes = stage.play().repeated();
+    assert!((2_500_000..2_510_000).contains(&bytes), "{bytes} bytes");
+}
+
+#[test]
+fn a_small_change_has_little_time_also_after_a_large_one() {
+    let blink = Picture {
+        repeats: None,
+        ..caret(2)
+    };
+    let events = [
+        (MS, Event::Shows(screen(1))),
+        (4 * SECOND, Event::Shows(blink)),
+    ];
+    let mut stage = stage(events);
+    // It never says that it is sharp, and gives nothing.
+    stage.repetition = Some(18);
+    let last = stage.play().images().last().unwrap().0;
+    assert!(last < 4_500 * MS, "{last:?}");
+}
+
+#[test]
+fn repeating_has_a_limit_with_an_encoder_that_gives_nothing() {
+    // The bytes of the image, and until when it may be repeated.
+    for (bytes, limit) in [
+        (100, SECOND),
+        (15_000, 55 * SECOND),
+        (30_000_000, 301 * SECOND),
+    ] {
+        let endless = Picture {
+            repeats: None,
+            bytes,
+            ..screen(1)
+        };
+        let mut stage = stage([(MS, Event::Shows(endless))]);
+        stage.repetition = Some(18);
+        stage.end = stage.start + 400 * SECOND;
         let images = stage.play().images();
         let last = images.last().unwrap().0;
-        assert!(
-            images.len() > 1 && last < limit,
-            "{estimate} {bytes}: {last:?}"
-        );
+        assert!(images.len() > 1 && last < limit, "{bytes}: {last:?}");
     }
+}
+
+#[test]
+fn repeating_has_a_limit_with_a_line_that_gives_almost_nothing() {
+    let mut stage = stage([(MS, Event::Shows(page(1)))]);
+    stage.leaving = 5 * SECOND;
+    stage.end = stage.start + 1_000 * SECOND;
+    let last = stage.play().images().last().unwrap().0;
+    let limit = LONGEST_REPEATING..LONGEST_REPEATING + 6 * SECOND;
+    assert!(limit.contains(&last), "{last:?}");
+}
+
+#[test]
+fn a_small_change_does_not_leave_a_page_blurred() {
+    // A caret while the page is still coarse.
+    let blink = |i| Picture {
+        needs: page(1).needs - 100_000 * i as usize,
+        ..caret(10 + i)
+    };
+    let blinks = (1..=4).map(|i| (200 * MS * i, Event::Shows(blink(i))));
+    let story = stage(blinks.chain([(MS, Event::Shows(page(1)))])).play();
+    let after = page(1).needs - 400_000;
+    assert!(story.repeated() > after, "{} bytes", story.repeated());
+}
+
+#[test]
+fn what_a_scroll_leaves_gets_sharp() {
+    // The bitrate does not let any of its images be large.
+    let scrolled = |i| Picture {
+        bytes: 10_000,
+        ..page(10 + i)
+    };
+    let events = (0..30).map(|i| (4 * SECOND + 33 * MS * i, Event::Shows(scrolled(i))));
+    let events = events.chain([(MS, Event::Shows(screen(1)))]);
+    let story = stage(events).play();
+    let sharp = story.count(5 * SECOND, |did| {
+        matches!(did, Did::Encoded { again: true, .. })
+    });
+    let share = 3_200_000 / 8 / 60;
+    assert_eq!(sharp, page(1).needs.div_ceil(share));
 }
 
 #[test]
@@ -552,18 +757,19 @@ fn a_screen_in_motion_is_not_repeated() {
 }
 
 #[test]
-fn many_small_changes_are_not_repeated_for_longer_than_one() {
-    // Each one takes 2 KB, and may be repeated for 100 ms.
+fn small_changes_that_never_end_are_repeated_little() {
+    // With an encoder that never says sharp, and so for as long as it may.
     let typed = |i| Picture {
         repeats: None,
-        bytes: 2_000,
+        bytes: 1_000,
         ..caret(i)
     };
-    let events = (0..100).map(|i| (38 * MS * i, Event::Shows(typed(i))));
-    let images = stage(events).play().images();
-    let last_change = images.iter().rfind(|(_, _, again)| !again).unwrap().0;
-    let last = images.last().unwrap().0;
-    assert!(last - last_change < 200 * MS, "{:?}", last - last_change);
+    let events = (0..60).map(|i| (100 * MS * i, Event::Shows(typed(i))));
+    let mut stage = stage(events);
+    stage.end = stage.start + 60 * SECOND;
+    // 30 KB for each one, and the image that goes past it.
+    let bytes = stage.play().repeated();
+    assert!((1_800_000..1_810_000).contains(&bytes), "{bytes} bytes");
 }
 
 #[test]
@@ -591,7 +797,7 @@ fn an_image_that_the_encoder_skips_is_not_lost() {
         stage.skips = skips;
         let story = stage.play();
         assert_eq!(story.images().len() as u32, skips + 1);
-        assert_eq!(story.count(MS, |did| *did == Did::Sent), 1);
+        assert_eq!(story.count(MS, |did| matches!(did, Did::Sent(_))), 1);
     }
     // It gets as sharp as if it had not been skipped.
     let picture = Picture {
@@ -806,6 +1012,123 @@ fn a_shape_is_told_at_once_and_before_its_positions() {
     }
     assert_eq!(shapes, 200);
     assert_eq!(story.positions().last().unwrap().1, 199);
+}
+
+/// Such as that of Windows while it is busy: another shape every 50 ms for 5 s,
+/// from 1 to 100, while the mouse moves to 4999.
+fn animation() -> impl Iterator<Item = (Duration, Event)> {
+    (0..5_000u16).flat_map(|ms| {
+        let (at, id) = (SECOND + MS * u32::from(ms), 1 + u32::from(ms) / 50);
+        let shape = (ms % 50 == 0).then(|| (at, Event::Points(large_shape(id))));
+        let position = [(at, Event::Points(position(id, ms)))];
+        shape.into_iter().chain(position)
+    })
+}
+
+#[test]
+fn an_animated_cursor_leaves_the_bitrate_to_the_images() {
+    for (estimate, bitrate) in [(1_000_000, 800_000), (TEN_MBPS, 10_000_000)] {
+        let events = [(MS, Event::Estimates(estimate))];
+        let events = animation().chain(film(MS, 600)).chain(events);
+        let mut shapes = Vec::new();
+        let mut positions = Vec::new();
+        for (at, message) in stage(events).play().told() {
+            match message {
+                ControlMessage::CursorShape { id, .. } => shapes.push((at, id)),
+                ControlMessage::Cursor { x, shape_id, .. } => {
+                    // The technician has it.
+                    assert_eq!(shape_id, shapes.last().unwrap().1, "at {at:?}");
+                    positions.push((at, x, shape_id));
+                }
+                _ => {}
+            }
+        }
+        // The first one does not wait, and the others fill their tenth.
+        assert_eq!(shapes[0].1, 1);
+        assert!(shapes[0].0 < SECOND + 20 * MS, "{:?}", shapes[0]);
+        let (last_at, last_id) = *shapes.last().unwrap();
+        let time = (last_at - shapes[0].0).as_secs_f64();
+        let bits = (shapes.len() - 1) * LARGE_SHAPE * 8;
+        let share = bits as f64 / time / f64::from(bitrate);
+        assert!((0.08..=0.1).contains(&share), "{share} of {bitrate}");
+        // The positions do not wait for them.
+        assert!(
+            (270..=315).contains(&positions.len()),
+            "{}",
+            positions.len()
+        );
+        for (at, x, _) in &positions[..positions.len() - 2] {
+            let late = at.saturating_sub(SECOND + MS * u32::from(*x));
+            assert!(late <= 20 * MS, "{late:?} late");
+        }
+        // And it ends as it is on the screen.
+        assert_eq!(last_id, 100);
+        assert!(matches!(positions.last(), Some((_, 4_999, 100))));
+    }
+}
+
+/// The board drops the position that waits there when a shape comes.
+#[test]
+fn an_animated_cursor_goes_on_moving_through_the_board() {
+    let board = Board::default();
+    let mut told = stage(animation()).play().told().into_iter().peekable();
+    let (mut shape, mut positions) = (None, Vec::new());
+    // The session is slower than the screen, but not much.
+    for at in (0..1_000).map(|i| 10 * MS * i) {
+        while let Some((_, message)) = told.next_if(|(told_at, _)| *told_at <= at) {
+            board.put(message);
+        }
+        match board.next().now_or_never().flatten() {
+            Some(ControlMessage::CursorShape { id, .. }) => shape = Some(id),
+            Some(ControlMessage::Cursor { x, shape_id, .. }) => {
+                assert_eq!(Some(shape_id), shape, "at {at:?}");
+                positions.push((at, x));
+            }
+            _ => {}
+        }
+    }
+    let late = |(at, x): &(Duration, u16)| at.saturating_sub(SECOND + MS * u32::from(*x));
+    // Where it stays is told again with its last shape.
+    let moving = positions.iter().filter(|(_, x)| *x < 4_999);
+    let longest = moving.map(late).max().unwrap();
+    assert!(longest < 60 * MS, "{longest:?} late");
+    assert!(positions.len() > 250, "{}", positions.len());
+    assert_eq!((shape, positions.last().unwrap().1), (Some(100), 4_999));
+}
+
+#[test]
+fn only_the_last_of_the_shapes_that_wait_is_told() {
+    // Three together, and another one much later. With 3.2 Mbps, each of them
+    // takes 230 ms of its share. Nothing else happens on the screen.
+    let changes = [(1_000, 1), (1_050, 2), (1_100, 3), (2_000, 4)];
+    let events = changes.into_iter().flat_map(|(ms, id)| {
+        let points = |message| (ms * MS, Event::Points(message));
+        [points(large_shape(id)), points(position(id, id as u16))]
+    });
+    let told = stage(events).play().told();
+    let news = told.into_iter().filter_map(|(at, message)| match message {
+        ControlMessage::CursorShape { id, .. } => Some((at, id, None)),
+        ControlMessage::Cursor { x, shape_id, .. } => Some((at, shape_id, Some(x))),
+        _ => None,
+    });
+    let news: Vec<_> = news.collect();
+    let expected = [
+        (1_000, 1, None),
+        (1_000, 1, Some(1)),
+        // They move with the shape that the technician has.
+        (1_050, 1, Some(2)),
+        (1_100, 1, Some(3)),
+        (1_230, 3, None),
+        (1_230, 3, Some(3)),
+        (2_000, 4, None),
+        (2_000, 4, Some(4)),
+    ];
+    assert_eq!(news.len(), expected.len(), "{news:?}");
+    for ((at, id, x), (ms, expected_id, expected_x)) in news.iter().zip(expected) {
+        assert_eq!((*id, *x), (expected_id, expected_x), "{news:?}");
+        let late = at.checked_sub(ms * MS);
+        assert!(late.is_some_and(|late| late < 2 * MS), "{news:?}");
+    }
 }
 
 #[test]

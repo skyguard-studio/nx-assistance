@@ -18,18 +18,26 @@ const STILL_AFTER: Duration = Duration::from_millis(50);
 /// with fewer it takes longer to use up the bitrate.
 const IMAGE_TIME: Duration = Duration::from_micros(16_667);
 
-/// What a screen full of text takes to get sharp, twice over.
+/// The most that repeating an image may take. A screen full of small text needs
+/// from 6 to 13 Mbit to get sharp, the most by hardware and with little bitrate,
+/// and this leaves room for a denser one.
 const ENOUGH_BITS: f64 = 20_000_000.0;
 /// How many times what a change took may be spent on making it sharp: the
-/// smaller it is, the less there is to gain.
-const TIMES_THE_CHANGE: f64 = 20.0;
-/// With very little bitrate.
-const LONGEST_REPEATING: Duration = Duration::from_secs(30);
+/// smaller it is, the less there is to gain. That screen needs some 20 times its
+/// first image, when that one is as coarse as it can be.
+const TIMES_THE_CHANGE: f64 = 30.0;
+/// The most that it may last since the last change, for an encoder or a network
+/// that give almost nothing. That screen needs a little more than a minute at
+/// the lowest bitrate. A smaller change has its part of this.
+const LONGEST_REPEATING: Duration = Duration::from_secs(300);
 /// How long to insist on an image that the encoder skips.
 const INSIST_FOR: Duration = Duration::from_secs(1);
 
 /// Between two positions of the cursor, if there are no images.
 const CURSOR_TIME: Duration = Duration::from_millis(16);
+/// How much of the bitrate the shapes of the cursor may use. They leave before
+/// the images, and an animated one never ends.
+const SHAPES_SHARE: f64 = 0.1;
 const STATS_TIME: Duration = Duration::from_secs(1);
 
 /// The way to the technician.
@@ -106,13 +114,13 @@ pub(crate) fn show<W: Works>(
             let Sight::Pointer(message) = sight else {
                 break;
             };
-            reporter.pointer(message, line);
+            reporter.pointer(message);
             sight = works.look(Duration::ZERO)?;
         }
         let new = matches!(sight, Sight::Image(_));
         match sight {
             Sight::Image(image) => last = Some(image),
-            Sight::Pointer(message) => reporter.pointer(message, line),
+            Sight::Pointer(message) => reporter.pointer(message),
             Sight::Protected(protected) => {
                 reporter.protected = protected;
                 last = None;
@@ -123,6 +131,8 @@ pub(crate) fn show<W: Works>(
         let now = works.now();
         let wanted = new || still.repeats(now) || line.keyframe_wanted();
         let image = last.as_mut().filter(|_| wanted);
+        // It drops the position that waits on the board, so it goes first.
+        reporter.tell_shape(now, quality.bitrate_bps(), line);
         reporter.report(now, image.is_some(), works.is_hardware(), line);
         let Some(image) = image else { continue };
 
@@ -136,12 +146,7 @@ pub(crate) fn show<W: Works>(
         }
         let keyframe = line.take_keyframe_request();
         let encoded = works.encode(image, (!new).then_some(now), keyframe)?;
-        still.encoded(
-            now,
-            new || keyframe,
-            encoded.as_ref(),
-            quality.bitrate_bps(),
-        );
+        still.encoded(now, new || keyframe, encoded.as_ref());
         if let Some(encoded) = encoded {
             reporter.images += 1;
             line.send(encoded.frame);
@@ -154,16 +159,18 @@ pub(crate) fn show<W: Works>(
 ///
 /// A large change comes out coarse, so that it leaves soon, and each repetition
 /// makes it sharper. It goes on until the encoder says that there is little to
-/// gain, or until the image has had its time.
+/// gain, or until what each change may take has been sent. That is counted in
+/// bits and not in time: a slower network only takes longer, and one that stops
+/// for a while loses nothing.
 #[derive(Default)]
 struct Still {
-    encoded_at: Option<Instant>,
     /// When to encode it again. `None` if there is nothing to gain.
     repeat_at: Option<Instant>,
-    /// How much longer it may be repeated. It only counts while the screen is
-    /// still, and small changes do not add to it: one that never ends, such as
-    /// a caret, would keep the images coming for ever.
-    left: Duration,
+    /// What its repetitions may still take. Each change adds to it, since it
+    /// does not make sharp what was not, and only a sharp image ends it.
+    bits_left: f64,
+    /// Until when, whatever they take.
+    until: Option<Instant>,
     /// The encoder skipped it when it was new.
     unsent: bool,
 }
@@ -180,41 +187,47 @@ impl Still {
 
     /// `new` if it says something that the images before did not, which a
     /// keyframe also does. `encoded` is `None` if the encoder skipped it.
-    fn encoded(&mut self, now: Instant, new: bool, encoded: Option<&Encoded>, bitrate_bps: u32) {
-        let before = self.encoded_at.replace(now).unwrap_or(now);
-        if new {
-            self.left = self.left.max(INSIST_FOR * u32::from(encoded.is_none()));
-        } else {
-            self.left = self.left.saturating_sub(now - before);
-        }
-        let new = new || self.unsent;
-        self.unsent = new && encoded.is_none();
+    fn encoded(&mut self, now: Instant, new: bool, encoded: Option<&Encoded>) {
+        let bits = encoded.map_or(0.0, |encoded| encoded.frame.annex_b.len() as f64 * 8.0);
+        let first = new || self.unsent;
+        self.unsent = first && encoded.is_none();
         let mut pause = IMAGE_TIME;
-        if let Some(encoded) = encoded.filter(|_| new) {
-            let bytes = encoded.frame.annex_b.len();
-            self.left = self.left.max(time_to_sharpen(bytes, bitrate_bps));
+        if first && encoded.is_some() {
+            let more = (bits * TIMES_THE_CHANGE).min(ENOUGH_BITS);
+            self.bits_left = (self.bits_left + more).min(ENOUGH_BITS);
+            let time = LONGEST_REPEATING.mul_f64(more / ENOUGH_BITS);
+            self.until = self.until.max(Some(now + time));
             pause = STILL_AFTER;
+        } else if new {
+            self.until = self.until.max(Some(now + INSIST_FOR));
+        } else {
+            self.bits_left = (self.bits_left - bits).max(0.0);
         }
         if encoded.is_some_and(|encoded| encoded.sharp) {
             // What is left was for this image, and not for what comes later.
-            self.left = Duration::ZERO;
+            self.bits_left = 0.0;
+            self.until = None;
         }
-        self.repeat_at = (!self.left.is_zero()).then(|| now + pause);
+        let may = self.unsent || self.bits_left > 0.0;
+        let in_time = self.until.is_some_and(|until| now < until);
+        self.repeat_at = (may && in_time).then(|| now + pause);
     }
-}
-
-/// How long a change of so many bytes may be repeated.
-fn time_to_sharpen(bytes: usize, bitrate_bps: u32) -> Duration {
-    let bits = (bytes as f64 * 8.0 * TIMES_THE_CHANGE).min(ENOUGH_BITS);
-    Duration::from_secs_f64(bits / f64::from(bitrate_bps)).min(LONGEST_REPEATING)
 }
 
 /// Decides what to tell the technician besides the images, and when.
 #[derive(Default)]
 struct Reporter {
-    /// The last position, if it has not been told.
+    /// The last position.
     position: Option<ControlMessage>,
+    /// It has not been told, or not with the shape that it has now.
+    position_due: bool,
     position_told_at: Option<Instant>,
+    /// The last shape, if it has not been told.
+    shape: Option<ControlMessage>,
+    /// The one that the technician has.
+    shape_told: Option<u32>,
+    /// When another one fits in what the shapes may use.
+    shape_fits_at: Option<Instant>,
     protected: bool,
     protected_told: Option<bool>,
     /// Since when the images are counted.
@@ -224,20 +237,40 @@ struct Reporter {
 
 impl Reporter {
     fn patience(&self, now: Instant) -> Duration {
-        let position = self.position.as_ref().and(self.position_told_at);
+        let position = self.position_told_at.filter(|_| self.position_due);
         let position = position.map(|at| at + CURSOR_TIME);
+        let shape = self.shape.as_ref().and(self.shape_fits_at);
         let stats = self.since.map(|at| at + STATS_TIME);
-        let next = [position, stats].into_iter().flatten().min();
+        let next = [position, shape, stats].into_iter().flatten().min();
         next.map_or(Duration::MAX, |at| at.saturating_duration_since(now))
     }
 
-    /// A shape is told at once. Of the positions, which may come much more often
-    /// than the images, only the last one matters.
-    fn pointer(&mut self, message: ControlMessage, line: &impl Line) {
-        match message {
-            ControlMessage::Cursor { .. } => self.position = Some(message),
-            shape => line.tell(shape),
+    /// Of the positions, which may come much more often than the images, only
+    /// the last one matters. Of the shapes too.
+    fn pointer(&mut self, message: ControlMessage) {
+        if let ControlMessage::Cursor { .. } = message {
+            self.position = Some(message);
+            self.position_due = true;
+        } else {
+            self.shape = Some(message);
         }
+    }
+
+    /// Tells the last shape at once, or as soon as it fits.
+    fn tell_shape(&mut self, now: Instant, bitrate_bps: u32, line: &impl Line) {
+        let fits = self.shape_fits_at.is_none_or(|at| at <= now);
+        let Some(shape) = self.shape.take_if(|_| fits) else {
+            return;
+        };
+        if let ControlMessage::CursorShape { id, rgba, .. } = &shape {
+            let bits = rgba.len() as f64 * 8.0;
+            let time = bits / (f64::from(bitrate_bps) * SHAPES_SHARE);
+            self.shape_fits_at = Some(now + Duration::from_secs_f64(time));
+            self.shape_told = Some(*id);
+        }
+        line.tell(shape);
+        // Those told until now had the shape before.
+        self.position_due = self.position.is_some();
     }
 
     /// Tells what is due. `with_image` if there is an image about to leave.
@@ -253,9 +286,17 @@ impl Reporter {
         } else {
             CURSOR_TIME
         };
-        if self.position_told_at.is_none_or(|at| at + wait <= now)
-            && let Some(position) = self.position.take()
+        if self.position_due
+            && self.position_told_at.is_none_or(|at| at + wait <= now)
+            && let Some(mut position) = self.position.clone()
         {
+            // One that waits to be told is not known yet.
+            if let (ControlMessage::Cursor { shape_id, .. }, Some(told)) =
+                (&mut position, self.shape_told)
+            {
+                *shape_id = told;
+            }
+            self.position_due = false;
             self.position_told_at = Some(now);
             line.tell(position);
         }

@@ -42,7 +42,8 @@ struct State {
     calls: u64,
     /// The sink panicked in this session.
     panicked: bool,
-    /// An event had no effect in this session: it is logged once.
+    /// An event other than `ReleaseAll` had no effect in this session: it is
+    /// logged once.
     refused: bool,
     /// The agent is gone.
     over: bool,
@@ -90,6 +91,9 @@ impl Shared {
             state.busy = false;
             match result {
                 Ok(Ok(())) => {}
+                Ok(Err(error)) if event == InputEvent::ReleaseAll => {
+                    warn!(%error, "what is down was not lifted");
+                }
                 Ok(Err(error)) if !state.refused => {
                     state.refused = true;
                     warn!(%error, "some input has no effect");
@@ -240,6 +244,7 @@ impl Drop for Grip<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -458,6 +463,57 @@ mod tests {
             strings.order(Order::Panic);
             until(|| hands.shared.state().is_idle());
         }
+    }
+
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// It lifts nothing, and does nothing else either.
+    struct Refusing;
+
+    impl InputSink for Refusing {
+        fn apply(&mut self, _: &InputEvent) -> Result<(), InputError> {
+            Err(InputError::Refused)
+        }
+    }
+
+    /// What is logged about these events, which all have no effect.
+    fn logged(events: &[InputEvent]) -> Vec<String> {
+        let shared = Shared::default();
+        shared.state().waiting.extend(events);
+        shared.state().over = true;
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || shared.serve(Box::new(Refusing)));
+        let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        log.lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn keys_that_are_not_lifted_are_always_logged() {
+        let release = InputEvent::ReleaseAll;
+        assert_eq!(logged(&[key(1), key(2)]).len(), 1);
+        // Whatever was refused before or after.
+        for events in [[key(1), key(2), release], [release, key(1), key(2)]] {
+            let log = logged(&events);
+            let about_keys = log.iter().filter(|line| line.contains("was not lifted"));
+            assert_eq!((log.len(), about_keys.count()), (2, 1), "{log:?}");
+        }
+        assert_eq!(logged(&[release, release]).len(), 2);
     }
 
     #[test]

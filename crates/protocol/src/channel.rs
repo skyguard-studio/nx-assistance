@@ -164,6 +164,9 @@ pub enum EndReason {
     Security,
     /// The client's PC cannot show its screen, or no longer can.
     ScreenUnavailable,
+    /// The client's PC cannot move its mouse and press its keys, or no longer
+    /// can.
+    InputUnavailable,
 }
 
 type CursorShapeFields = (u32, u16, u16, u16, u16, Vec<u8>);

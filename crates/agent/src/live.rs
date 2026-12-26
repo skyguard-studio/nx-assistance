@@ -1,92 +1,102 @@
 //! A session that the person accepted: the direct connection to the technician,
 //! the screen, and the mouse and keyboard.
 
+use std::future::pending;
+use std::pin::pin;
 use std::sync::Arc;
 
-use nx_input::InputSink;
+use futures_util::FutureExt;
 use nx_protocol::{
-    Answer, ControlMessage, EndReason, FromServer, IceServer, InputEvent, Permissions,
-    decode_channel, encode,
+    Answer, ControlMessage, EndReason, FromServer, IceServer, Permissions, decode_channel, encode,
 };
 use nx_transport::{Channel, Ending, HostEvent, HostPeer, TransportError};
 use nx_trust::{Kind, SecureChannel};
+use tokio::task::yield_now;
 use tokio::time::timeout;
 use tracing::{info, warn};
 
+use crate::hands::{Grip, Hands};
 use crate::limits::*;
 use crate::session::{App, Request};
 use crate::signal::Signal;
+use crate::turns::Turns;
 use crate::video::Video;
-use crate::{AgentCommand, AgentEvent, Net, VideoSource};
+use crate::{AgentEvent, Net, VideoSource};
 
 /// Everything is closed when it returns, and nothing stays pressed even if it
 /// is dropped before.
 pub(crate) async fn run(
     app: &mut App,
     source: Arc<dyn VideoSource>,
-    input: &mut dyn InputSink,
+    hands: &mut Hands,
     net: Net,
     signal: Signal,
     request: Request,
     permissions: Permissions,
 ) -> EndReason {
-    let mut hands = Hands {
-        sink: input,
-        allowed: permissions.control,
-        failed: false,
-    };
     let Request {
         technician,
         ice,
-        mut channel,
+        channel,
         offer,
     } = request;
-
-    let accepted = tokio::select! {
-        accepted = timeout(ACCEPT_WITHIN, accept(&offer, &ice, net)) => accepted,
-        () = finished(app) => return EndReason::ClientFinished,
+    let mut detour = Detour {
+        signal: Some(signal),
+        channel,
     };
-    let (mut peer, sdp) = match accepted {
+    let reason = match prepare(app, hands, &mut detour, &offer, &ice, net, permissions).await {
+        Ok((grip, peer)) => {
+            let session = Session {
+                app,
+                grip,
+                video: Video::start(source, peer.video_sender()),
+                video_works: true,
+                peer,
+                detour,
+                technician,
+                permissions,
+                connected: false,
+            };
+            session.run().await
+        }
+        Err(reason) => {
+            detour.say_goodbye(reason);
+            reason
+        }
+    };
+    hands.released().await;
+    reason
+}
+
+/// Answers the technician. It gives the mouse and the keyboard, if they are
+/// allowed, and this side of the connection.
+async fn prepare<'a>(
+    app: &mut App,
+    hands: &'a mut Hands,
+    detour: &mut Detour,
+    offer: &str,
+    ice: &[IceServer],
+    net: Net,
+    permissions: Permissions,
+) -> Result<(Option<Grip<'a>>, HostPeer), EndReason> {
+    let grip = match permissions.control {
+        true => Some(hands.grab()?),
+        false => None,
+    };
+    let accepted = tokio::select! {
+        accepted = timeout(ACCEPT_WITHIN, accept(offer, ice, net)) => accepted,
+        () = app.finished() => return Err(EndReason::ClientFinished),
+    };
+    let (peer, sdp) = match accepted {
         Ok(Ok(accepted)) => accepted,
         Ok(Err(error)) => {
             warn!(%error, "the technician cannot be accepted");
-            return blame(error);
+            return Err(blame(error));
         }
-        Err(_) => return EndReason::ConnectionLost,
+        Err(_) => return Err(EndReason::ConnectionLost),
     };
-    let answer = encode(&Answer { sdp, permissions });
-    let Ok(answer) = channel.seal(Kind::Answer, &answer) else {
-        return EndReason::Security;
-    };
-    signal.relay(answer);
-
-    let video = Video::start(source, peer.video_sender());
-    let mut session = Session {
-        app,
-        hands: &mut hands,
-        peer: &mut peer,
-        video,
-        signal: Some(signal),
-        channel,
-        connected: false,
-    };
-    let reason = session.attend(technician, permissions).await;
-    let Session {
-        mut video,
-        signal,
-        channel,
-        connected,
-        ..
-    } = session;
-    // First of all, as the rest takes time.
-    drop(hands);
-    video.stop();
-    say_goodbye(reason, connected, &mut peer, signal, channel).await;
-    let _ = timeout(CLOSE_WITHIN, peer.close()).await;
-    if timeout(SOURCE_STOPS_WITHIN, video.ended()).await.is_err() {
-        warn!("the screen source has not stopped");
-    }
-    reason
+    detour.send(Kind::Answer, &encode(&Answer { sdp, permissions }))?;
+    Ok((grip, peer))
 }
 
 async fn accept(
@@ -101,15 +111,6 @@ async fn accept(
     HostPeer::accept(offer, ice).await
 }
 
-/// Resolves when the person, or the app, wants to end.
-async fn finished(app: &mut App) {
-    while app
-        .command()
-        .await
-        .is_ok_and(|command| command != AgentCommand::Finish)
-    {}
-}
-
 /// The offer was signed by the technician, so what is wrong with it is not the
 /// fault of the network.
 fn blame(error: TransportError) -> EndReason {
@@ -122,123 +123,50 @@ fn blame(error: TransportError) -> EndReason {
     }
 }
 
-/// Tells the technician why, if that is of any use and there is a way.
-async fn say_goodbye(
-    reason: EndReason,
-    connected: bool,
-    peer: &mut HostPeer,
-    signal: Option<Signal>,
-    mut channel: SecureChannel,
-) {
-    if !matches!(
+/// Whether it is of any use to the technician.
+fn is_told(reason: EndReason) -> bool {
+    matches!(
         reason,
-        EndReason::ClientFinished | EndReason::ScreenUnavailable
-    ) {
-        return;
-    }
-    if connected {
-        let end = encode(&ControlMessage::End { reason });
-        if peer.send(Channel::Control, end).is_ok() {
-            // It closes when it hears that, so this is usually short.
-            let closed = async { while peer.next_event().await.is_some() {} };
-            let _ = timeout(FAREWELL_WITHIN, closed).await;
-        }
-    } else if let Some(signal) = signal
-        && let Ok(end) = channel.seal(Kind::End, &encode(&reason))
-    {
-        signal.relay(end);
-    }
+        EndReason::ClientFinished | EndReason::ScreenUnavailable | EndReason::InputUnavailable
+    )
 }
 
-struct Session<'a, 'b> {
-    app: &'a mut App,
-    hands: &'a mut Hands<'b>,
-    peer: &'a mut HostPeer,
-    video: Video,
+/// The way to the technician through the server.
+struct Detour {
     /// `None` once this session has no place in the server any more. It goes on
     /// without it.
     signal: Option<Signal>,
     /// Kept for as long as the session: it is what tells its technician from
     /// anybody else.
     channel: SecureChannel,
-    connected: bool,
 }
 
-impl Session<'_, '_> {
-    /// Until something ends it.
-    async fn attend(&mut self, technician: String, permissions: Permissions) -> EndReason {
-        let mut video_works = true;
-        loop {
-            tokio::select! {
-                // First the person, whom nobody can keep waiting. The screen
-                // last: if it fails right after connecting, `Connected` waits
-                // before, and the person must know that somebody was there.
-                biased;
-                () = finished(self.app) => return EndReason::ClientFinished,
-                event = self.peer.next_event() => match event {
-                    Some(HostEvent::Connected { .. }) => {
-                        info!(control = permissions.control, "started");
-                        self.connected = true;
-                        let started = AgentEvent::Started {
-                            technician: technician.clone(),
-                            permissions,
-                        };
-                        if self.app.tell(started).await.is_err() {
-                            return EndReason::ClientFinished;
-                        }
-                    }
-                    Some(HostEvent::Data(channel, data)) => {
-                        if let Err(reason) = self.hear(channel, &data) {
-                            return reason;
-                        }
-                    }
-                    Some(HostEvent::KeyframeRequested) => self.video.want_keyframe(),
-                    Some(HostEvent::Bandwidth(bps)) => self.video.set_bandwidth(bps),
-                    // Somebody else answered in the technician's place.
-                    Some(HostEvent::Disconnected(Ending::WrongKey)) => {
-                        return EndReason::Security;
-                    }
-                    Some(HostEvent::Disconnected(Ending::Lost)) | None => {
-                        return EndReason::ConnectionLost;
-                    }
-                },
-                message = next_of(&mut self.signal) => {
-                    if let Err(reason) = self.hear_server(message) {
-                        return reason;
-                    }
-                }
-                message = self.video.messages.recv(), if video_works => match message {
-                    Some(message) => {
-                        // It fails with too many waiting, or once the
-                        // connection is ending. None is worth ending for.
-                        let _ = self.peer.send(Channel::Control, encode(&message));
-                    }
-                    // The connection is over, and says so right after.
-                    None if self.video.was_told() => video_works = false,
-                    None => return EndReason::ScreenUnavailable,
-                }
-            }
+impl Detour {
+    fn send(&mut self, kind: Kind, body: &[u8]) -> Result<(), EndReason> {
+        if let Some(signal) = &self.signal {
+            let sealed = self.channel.seal(kind, body);
+            signal.relay(sealed.map_err(|_| EndReason::Security)?);
+        }
+        Ok(())
+    }
+
+    /// For when there is no direct way.
+    fn say_goodbye(&mut self, reason: EndReason) {
+        if is_told(reason) {
+            // It fails if the channel is of no use any more.
+            let _ = self.send(Kind::End, &encode(&reason));
         }
     }
 
-    /// Something that the technician sent directly.
-    fn hear(&mut self, channel: Channel, data: &[u8]) -> Result<(), EndReason> {
-        match channel {
-            Channel::Pointer | Channel::Input => {
-                let event = decode_channel(data).map_err(|_| EndReason::Security)?;
-                self.hands.apply(&event);
-                Ok(())
-            }
-            Channel::Control => match decode_channel(data) {
-                Ok(ControlMessage::End { .. }) => Err(EndReason::TechnicianFinished),
-                // The others are for this side to say.
-                _ => Err(EndReason::Security),
-            },
+    async fn next(&mut self) -> Option<FromServer> {
+        match &mut self.signal {
+            Some(signal) => signal.next().await,
+            None => pending().await,
         }
     }
 
     /// Something that came through the server, or that it says.
-    fn hear_server(&mut self, message: Option<FromServer>) -> Result<(), EndReason> {
+    fn hear(&mut self, message: Option<FromServer>) -> Result<(), EndReason> {
         match message {
             Some(FromServer::Relay { payload }) => match self.channel.open(&payload) {
                 Ok((Kind::End, _)) => Err(EndReason::TechnicianFinished),
@@ -255,39 +183,195 @@ impl Session<'_, '_> {
     }
 }
 
-async fn next_of(signal: &mut Option<Signal>) -> Option<FromServer> {
-    match signal {
-        Some(signal) => signal.next().await,
-        None => std::future::pending().await,
-    }
+struct Session<'a> {
+    app: &'a mut App,
+    /// `None` if the technician may only look.
+    grip: Option<Grip<'a>>,
+    video: Video,
+    video_works: bool,
+    peer: HostPeer,
+    detour: Detour,
+    technician: String,
+    permissions: Permissions,
+    connected: bool,
 }
 
-/// The technician's hands on this PC. Dropping it lifts whatever is down.
-struct Hands<'a> {
-    sink: &'a mut dyn InputSink,
-    allowed: bool,
-    /// Whether an event had no effect: it is logged once.
-    failed: bool,
+/// Everything that a session listens to.
+enum News {
+    Finish,
+    Direct(Option<HostEvent>),
+    Detour(Option<FromServer>),
+    Screen(Option<ControlMessage>),
+    InputFailed,
 }
 
-impl Hands<'_> {
-    fn apply(&mut self, event: &InputEvent) {
-        if !self.allowed {
-            return;
+impl Session<'_> {
+    /// Until everything is closed, except for what was pressed.
+    async fn run(mut self) -> EndReason {
+        let mut turns = Turns::default();
+        let reason = loop {
+            let news = self.news(&mut turns).await;
+            if let Err(reason) = self.hear(news).await {
+                break reason;
+            }
+        };
+        // First of all, as the rest takes time.
+        drop(self.grip.take());
+        self.video.stop();
+        self.say_goodbye(reason).await;
+        let Self {
+            mut video,
+            peer,
+            detour,
+            ..
+        } = self;
+        drop(detour);
+        if timeout(CLOSE_WITHIN, peer.close()).await.is_err() {
+            warn!("the connection has not closed");
         }
-        if let Err(error) = self.sink.apply(event)
-            && !self.failed
-        {
-            self.failed = true;
-            warn!(%error, "some input has no effect");
+        if timeout(SOURCE_STOPS_WITHIN, video.ended()).await.is_err() {
+            warn!("the screen source has not stopped");
+        }
+        reason
+    }
+
+    /// None is lost, and none can keep the others waiting: the technician and
+    /// the server may send without end.
+    async fn news(&mut self, turns: &mut Turns) -> News {
+        let Self {
+            app,
+            grip,
+            video,
+            video_works,
+            peer,
+            detour,
+            ..
+        } = self;
+        let finish = async {
+            app.finished().await;
+            News::Finish
+        };
+        let direct = async { News::Direct(peer.next_event().await) };
+        let detour = async { News::Detour(detour.next().await) };
+        let screen = async {
+            match video_works {
+                true => News::Screen(video.messages.recv().await),
+                false => pending().await,
+            }
+        };
+        let input = async {
+            match grip {
+                Some(grip) => grip.failed().await,
+                None => pending().await,
+            }
+            News::InputFailed
+        };
+        turns
+            .first([
+                pin!(finish),
+                pin!(direct),
+                pin!(detour),
+                pin!(screen),
+                pin!(input),
+            ])
+            .await
+    }
+
+    async fn hear(&mut self, news: News) -> Result<(), EndReason> {
+        match news {
+            News::Finish => Err(EndReason::ClientFinished),
+            News::Direct(event) => self.hear_directly(event).await,
+            News::Detour(message) => self.detour.hear(message),
+            News::Screen(Some(message)) => {
+                // It fails with too many waiting, or once the connection is
+                // ending. None is worth ending for.
+                let _ = self.peer.send(Channel::Control, encode(&message));
+                Ok(())
+            }
+            // The connection is over, and says so right after.
+            News::Screen(None) if self.video.was_told() => {
+                self.video_works = false;
+                Ok(())
+            }
+            News::Screen(None) => {
+                // If it failed right after connecting, the news of that may
+                // still be waiting. The person must know that somebody was
+                // there.
+                while !self.connected
+                    && let Some(Some(event)) = self.peer.next_event().now_or_never()
+                {
+                    if matches!(event, HostEvent::Connected { .. }) {
+                        self.start().await?;
+                    }
+                }
+                Err(EndReason::ScreenUnavailable)
+            }
+            News::InputFailed => Err(EndReason::InputUnavailable),
         }
     }
-}
 
-impl Drop for Hands<'_> {
-    fn drop(&mut self) {
-        if let Err(error) = self.sink.apply(&InputEvent::ReleaseAll) {
-            warn!(%error, "keys may still be down");
+    async fn hear_directly(&mut self, event: Option<HostEvent>) -> Result<(), EndReason> {
+        match event {
+            Some(HostEvent::Connected { .. }) => self.start().await,
+            Some(HostEvent::Data(channel, data)) => self.obey(channel, &data),
+            Some(HostEvent::KeyframeRequested) => {
+                self.video.want_keyframe();
+                Ok(())
+            }
+            Some(HostEvent::Bandwidth(bps)) => {
+                self.video.set_bandwidth(bps);
+                Ok(())
+            }
+            // Somebody else answered in the technician's place.
+            Some(HostEvent::Disconnected(Ending::WrongKey)) => Err(EndReason::Security),
+            Some(HostEvent::Disconnected(Ending::Lost)) | None => Err(EndReason::ConnectionLost),
+        }
+    }
+
+    async fn start(&mut self) -> Result<(), EndReason> {
+        info!(control = self.permissions.control, "started");
+        self.connected = true;
+        let started = AgentEvent::Started {
+            technician: self.technician.clone(),
+            permissions: self.permissions,
+        };
+        self.app.tell_or_finish(started).await
+    }
+
+    /// Something that the technician sent directly.
+    fn obey(&mut self, channel: Channel, data: &[u8]) -> Result<(), EndReason> {
+        match channel {
+            Channel::Pointer | Channel::Input => {
+                let event = decode_channel(data).map_err(|_| EndReason::Security)?;
+                match &mut self.grip {
+                    Some(grip) => grip.apply(event),
+                    None => Ok(()),
+                }
+            }
+            Channel::Control => match decode_channel(data) {
+                Ok(ControlMessage::End { .. }) => Err(EndReason::TechnicianFinished),
+                // The others are for this side to say.
+                _ => Err(EndReason::Security),
+            },
+        }
+    }
+
+    /// Tells the technician why, if there is a way.
+    async fn say_goodbye(&mut self, reason: EndReason) {
+        if !self.connected {
+            self.detour.say_goodbye(reason);
+        } else if is_told(reason) {
+            let end = encode(&ControlMessage::End { reason });
+            if self.peer.send(Channel::Control, end).is_ok() {
+                // It closes when it hears that, so this is usually short. It
+                // may also go on sending without end.
+                let closed = async {
+                    while self.peer.next_event().await.is_some() {
+                        yield_now().await;
+                    }
+                };
+                let _ = timeout(FAREWELL_WITHIN, closed).await;
+            }
         }
     }
 }

@@ -142,6 +142,7 @@ fn round_trips_every_variant() {
             EndReason::ConnectionLost,
             EndReason::Security,
             EndReason::ScreenUnavailable,
+            EndReason::InputUnavailable,
         ]
         .map(|reason| ControlMessage::End { reason }),
     );

@@ -224,7 +224,10 @@ async fn run(
             order = orders.recv() => {
                 let Some((label, data)) = order else { return };
                 let (id, _) = channels.iter().find(|(_, l)| *l == label).expect("open channel");
-                assert!(rtc.channel(*id).unwrap().write(true, &data).unwrap());
+                let mut channel = rtc.channel(*id);
+                let sent = channel.as_mut().map(|channel| channel.write(true, &data));
+                // Some of these are lost if there are too many, or at the end.
+                assert!(matches!(sent, Some(Ok(true))) || label == "pointer");
             }
             () = tokio::time::sleep_until(deadline.into()) => {
                 if rtc.handle_input(Input::Timeout(Instant::now())).is_err() {

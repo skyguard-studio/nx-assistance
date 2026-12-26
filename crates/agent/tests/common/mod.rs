@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self as blocking, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -429,6 +429,8 @@ pub struct FakeScreen {
     pub runs: AtomicUsize,
     pub ended: AtomicUsize,
     pub bandwidth: AtomicU32,
+    /// It fails as soon as this is set.
+    pub broken: AtomicBool,
 }
 
 impl FakeScreen {
@@ -458,6 +460,7 @@ impl FakeScreen {
                 Scene::FailsLater if index == 5 => return Err(MediaError::DeviceLost),
                 Scene::StopsByItself if index == 5 => return Ok(()),
                 Scene::Panics if index == 5 => panic!("on purpose"),
+                _ if self.broken.load(Ordering::Relaxed) => return Err(MediaError::DeviceLost),
                 _ => {}
             }
             if index == 0 {
@@ -512,6 +515,7 @@ impl Agent {
             runs: AtomicUsize::new(0),
             ended: AtomicUsize::new(0),
             bandwidth: AtomicU32::new(0),
+            broken: AtomicBool::new(false),
         });
         let config = AgentConfig::new(address, screen.clone(), input);
         let (commands, events) = spawn(config.simulated(net));
@@ -723,6 +727,24 @@ impl Media {
         self.send_raw(label, &encode(message));
     }
 
+    /// Moves the mouse about 20 times per millisecond, until it is dropped.
+    pub fn flood(&self) -> Flood {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (orders, stopped) = (self.orders.clone(), stop.clone());
+        thread::spawn(move || {
+            let mut x = 0;
+            while !stopped.load(Ordering::Relaxed) {
+                for _ in 0..20 {
+                    x = u16::wrapping_add(x, 1);
+                    let event = encode(&InputEvent::MouseMove { x, y: 0 });
+                    let _ = orders.send(("pointer".into(), event));
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+        Flood(stop)
+    }
+
     pub async fn frame(&mut self) -> ReceivedFrame {
         loop {
             if let Seen::Frame(frame) = self.next().await.expect("connected") {
@@ -778,6 +800,14 @@ impl Media {
     }
 }
 
+pub struct Flood(Arc<AtomicBool>);
+
+impl Drop for Flood {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// A session with the real server, where images already arrive.
 pub struct Session {
     pub server: RealServer,
@@ -800,6 +830,17 @@ impl Session {
         assert!(matches!(started, AgentEvent::Started { .. }), "{started:?}");
         session.media.wait_open().await;
         session
+    }
+
+    /// Why the client's PC says that it is ending, and lets it end. Its keys
+    /// are lifted in real time, which the clock must not leave behind.
+    pub async fn told(&mut self) -> EndReason {
+        let reason = self.media.farewell().await;
+        let journal = &self.agent.journal;
+        let released = || journal.all().last() == Some(&InputEvent::ReleaseAll);
+        until("released", released).await;
+        advance(1).await;
+        reason
     }
 
     /// Only the technician's side is missing, which needs this answer.

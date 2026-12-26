@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use nx_input::InputSink;
 use nx_protocol::{EndReason, FromServer, IceServer, Permissions};
 use nx_trust::{AccessCode, CodeError, CodeGuard, Handshake, Kind, Role, SecureChannel};
 use tokio::sync::mpsc;
@@ -10,6 +9,7 @@ use tokio::time::{Instant, sleep, sleep_until};
 use tracing::{info, warn};
 
 use crate::connect::SignalError;
+use crate::hands::Hands;
 use crate::limits::*;
 use crate::live;
 use crate::signal::{Pauses, Server, Signal};
@@ -26,7 +26,7 @@ pub(crate) async fn run(
             net: cfg.net,
         },
         video: cfg.video,
-        input: cfg.input,
+        hands: Hands::new(cfg.input),
         app: App { commands, events },
         pauses: Pauses::new(),
         requests: 0,
@@ -57,12 +57,32 @@ impl App {
     pub async fn tell(&self, event: AgentEvent) -> Result<(), AppGone> {
         self.events.send(event).await.map_err(|_| AppGone)
     }
+
+    /// Resolves when the person, or the app, wants to end the session.
+    pub async fn finished(&mut self) {
+        while self
+            .command()
+            .await
+            .is_ok_and(|command| command != AgentCommand::Finish)
+        {}
+    }
+
+    /// Like `tell`, during a session: the person can end it even if the app
+    /// does not read what it is told.
+    pub async fn tell_or_finish(&mut self, event: AgentEvent) -> Result<(), EndReason> {
+        let events = self.events.clone();
+        tokio::select! {
+            biased;
+            told = events.send(event) => told.map_err(|_| EndReason::ClientFinished),
+            () = self.finished() => Err(EndReason::ClientFinished),
+        }
+    }
 }
 
 struct Agent {
     server: Server,
     video: Arc<dyn VideoSource>,
-    input: Box<dyn InputSink>,
+    hands: Hands,
     app: App,
     pauses: Pauses,
     /// How many there have been, which gives each one its number.
@@ -268,7 +288,7 @@ impl Agent {
                 live::run(
                     &mut self.app,
                     self.video.clone(),
-                    &mut *self.input,
+                    &mut self.hands,
                     self.server.net,
                     signal,
                     request,
@@ -460,6 +480,24 @@ fn is_invisible(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_app_that_does_not_read_can_still_finish() {
+        let (commands_tx, commands) = mpsc::channel(4);
+        let (events, mut events_rx) = mpsc::channel(1);
+        let mut app = App { commands, events };
+        let told = app.tell_or_finish(AgentEvent::Reconnecting).await;
+        assert_eq!(told, Ok(()));
+        // There is no room for another.
+        for command in [AgentCommand::NewCode, AgentCommand::Finish] {
+            commands_tx.try_send(command).unwrap();
+        }
+        let told = app.tell_or_finish(AgentEvent::CodeInvalidated);
+        let told = tokio::time::timeout(CLOSE_WITHIN, told).await;
+        assert_eq!(told, Ok(Err(EndReason::ClientFinished)));
+        assert_eq!(events_rx.try_recv(), Ok(AgentEvent::Reconnecting));
+        assert!(events_rx.try_recv().is_err());
+    }
 
     #[test]
     fn names_are_one_short_visible_line() {

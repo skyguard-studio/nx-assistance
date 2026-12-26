@@ -11,7 +11,8 @@
 //!    everything with `EndReason::Security`.
 //! 3. Nothing is captured, and no connection is opened, until the person
 //!    accepts that very request.
-//! 4. Every ending lifts the keys that are still down before anything else.
+//! 4. Every ending lifts the keys that are still down before anything else, and
+//!    waits for it for a moment.
 //!
 //! Every wait has a limit: the server may hide, delay, repeat, reorder or make
 //! up any message.
@@ -23,10 +24,12 @@
 //! applications must use [`log_filter`].
 
 mod connect;
+mod hands;
 mod limits;
 mod live;
 mod session;
 mod signal;
+mod turns;
 mod video;
 
 use std::fmt;
@@ -77,7 +80,9 @@ pub enum AgentEvent {
     },
     /// Not used yet.
     Reconnecting,
-    /// The request or the session is over, and everything is closed.
+    /// The request or the session is over, and everything is closed. Nothing
+    /// that the technician pressed is still down, unless the mouse and the
+    /// keyboard are stuck.
     Ended(EndReason),
     /// Three attempts with that code failed, and it no longer serves.
     CodeInvalidated,
@@ -165,6 +170,10 @@ impl AgentConfig {
 /// Dropping either end of the channels finishes the session, if there is one,
 /// and everything else. The app should read the events as they come: with too
 /// many unread, the session waits.
+///
+/// **Before the process exits** during a session, the app has to send `Finish`
+/// and wait for `Ended`, which takes a few seconds at most. Exiting runs no
+/// destructors, so nobody would lift the keys that the technician has down.
 ///
 /// # Panics
 ///

@@ -3,8 +3,10 @@
 
 mod common;
 
-use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use common::*;
 use nx_agent::*;
@@ -337,8 +339,7 @@ async fn view_only_ignores_input() {
     // It comes after the others and is not valid, so they were all read.
     session.media.send_raw("input", b"{}");
     assert_eq!(session.agent.ended().await, EndReason::Security);
-    // This one is the agent's own.
-    assert_eq!(session.agent.journal.all(), [InputEvent::ReleaseAll]);
+    assert_eq!(session.agent.journal.all(), []);
 }
 
 #[tokio::test(start_paused = true)]
@@ -383,23 +384,176 @@ async fn malformed_messages_end_with_security() {
     }
 }
 
-/// `Finish` has to get through while the technician sends as much as it can.
-#[tokio::test(start_paused = true)]
-async fn a_flood_of_input_does_not_stop_the_person() {
+/// The technician sends as much as it can, to a mouse that takes 2 ms with each
+/// event, and does not stop. What `end` does has to be noticed all the same.
+async fn ends_during_a_flood(end: impl AsyncFnOnce(&mut Session), reason: EndReason) {
     let _frozen = freeze();
-    let mut session = Session::start(true).await;
-    for _ in 0..200 {
-        session.media.send("input", &KEY);
-        session.media.send("pointer", &MOVE);
+    let server = RealServer::start().await;
+    let agent = Agent::reacting(server.address(), Scene::Works, LOOPBACK, |_| {
+        thread::sleep(Duration::from_millis(2));
+    });
+    let mut session = Session::with(server, agent, true).await;
+    let _flood = session.media.flood();
+    let journal = session.agent.journal.clone();
+    until("the flood arrives", || journal.all().len() > 50).await;
+    let since = Instant::now();
+    end(&mut session).await;
+    if reason != EndReason::TechnicianFinished {
+        assert_eq!(session.told().await, reason);
     }
+    assert_eq!(session.agent.ended().await, reason);
+    let took = since.elapsed();
+    assert!(took < Duration::from_secs(1), "{took:?}");
+    assert_eq!(journal.all().last(), Some(&InputEvent::ReleaseAll));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_flood_does_not_keep_the_person_waiting() {
+    let finish = async |session: &mut Session| session.agent.ask(AgentCommand::Finish).await;
+    ends_during_a_flood(finish, EndReason::ClientFinished).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_flood_does_not_hide_a_screen_that_fails() {
+    let fail = async |session: &mut Session| {
+        session.agent.screen.broken.store(true, Ordering::Relaxed);
+    };
+    ends_during_a_flood(fail, EndReason::ScreenUnavailable).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_flood_does_not_hide_the_messages_of_the_server() {
+    let leave = async |session: &mut Session| session.technician.send(Kind::End, b"").await;
+    ends_during_a_flood(leave, EndReason::TechnicianFinished).await;
+}
+
+// --- A mouse and a keyboard that fail ----------------------------------------
+
+/// An agent whose keyboard does not return from any call until the door opens.
+fn stuck_behind(door: &Arc<AtomicBool>, server: &RealServer) -> Agent {
+    let door = door.clone();
+    Agent::reacting(server.address(), Scene::Works, LOOPBACK, move |_| {
+        while !door.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(1));
+        }
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_input_that_panics_ends_with_its_reason() {
+    let _frozen = freeze();
+    let mut server = RealServer::start().await;
+    // With `ReleaseAll` too.
+    let mut agent = Agent::reacting(server.address(), Scene::Works, LOOPBACK, |_| {
+        panic!("on purpose");
+    });
+    for time in 1..=2 {
+        let mut session = Session::with(server, agent, true).await;
+        session.media.send("input", &KEY);
+        assert_eq!(session.media.farewell().await, EndReason::InputUnavailable);
+        let journal = session.agent.journal.clone();
+        until("released", || journal.all().len() == 2 * time).await;
+        advance(1).await;
+        assert_eq!(session.agent.ended().await, EndReason::InputUnavailable);
+        let expected = [KEY, InputEvent::ReleaseAll].repeat(time);
+        assert_eq!(session.agent.journal.all(), expected);
+        Session { server, agent, .. } = session;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_input_that_hangs_ends_with_its_reason() {
+    let _frozen = freeze();
+    let server = RealServer::start().await;
+    let door = Arc::new(AtomicBool::new(false));
+    let agent = stuck_behind(&door, &server);
+    let journal = agent.journal.clone();
+    let mut session = Session::with(server, agent, true).await;
+    for event in [KEY, MOVE, KEY] {
+        session.media.send("input", &event);
+    }
+    until("the key arrives", || journal.all() == [KEY]).await;
+    session.agent.silent().await;
+    advance(2).await;
+    session.agent.silent().await;
+    advance(1).await;
+    assert_eq!(session.media.told().await, EndReason::InputUnavailable);
+    assert_eq!(session.agent.ended().await, EndReason::InputUnavailable);
+    assert_eq!(journal.all(), [KEY], "it is still stuck");
+
+    // Then nobody can take control...
+    let (mut server, mut agent) = (session.server, session.agent);
+    let code = agent.new_code().await;
+    let mut technician = Technician::join(&server, ANA, &code).await;
+    technician.send(Kind::Offer, b"an offer").await;
+    let request = agent.request().await;
+    agent.accept(request, true).await;
+    assert_eq!(agent.ended().await, EndReason::InputUnavailable);
+    let (kind, reason) = technician.open().await.unwrap();
+    assert_eq!(kind, Kind::End);
+    assert_eq!(decode_channel(&reason), Ok(EndReason::InputUnavailable));
+    assert_eq!(agent.screen.runs(), 1);
+
+    // ...but the screen can still be shown.
+    let mut session = Session::with(server, agent, false).await;
+    session.media.still_sees().await;
     session.agent.ask(AgentCommand::Finish).await;
-    session.media.told().await;
-    // Too many unread would have ended with `ConnectionLost`.
+    assert_eq!(session.media.told().await, EndReason::ClientFinished);
     assert_eq!(session.agent.ended().await, EndReason::ClientFinished);
-    assert_eq!(
-        session.agent.journal.all().last(),
-        Some(&InputEvent::ReleaseAll)
-    );
+
+    // What was waiting is lost, and everything works again.
+    door.store(true, Ordering::Relaxed);
+    let released = [KEY, InputEvent::ReleaseAll];
+    until("released", || journal.all() == released).await;
+    (server, agent) = (session.server, session.agent);
+    let session = Session::with(server, agent, true).await;
+    session.media.send("input", &KEY);
+    until("the key arrives", || {
+        journal.all() == [KEY, InputEvent::ReleaseAll, KEY]
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn too_much_input_waiting_ends_with_its_reason() {
+    let _frozen = freeze();
+    let server = RealServer::start().await;
+    let door = Arc::new(AtomicBool::new(false));
+    let agent = stuck_behind(&door, &server);
+    let mut session = Session::with(server, agent, true).await;
+    // At once they would be too many for the connection.
+    for _ in 0..3 {
+        for _ in 0..100 {
+            session.media.send("input", &KEY);
+        }
+        real_pause(Duration::from_millis(50)).await;
+    }
+    assert_eq!(session.media.farewell().await, EndReason::InputUnavailable);
+    door.store(true, Ordering::Relaxed);
+    let journal = session.agent.journal.clone();
+    until("released", || journal.all().len() > 1).await;
+    advance(1).await;
+    assert_eq!(session.agent.ended().await, EndReason::InputUnavailable);
+    assert_eq!(journal.all(), [KEY, InputEvent::ReleaseAll]);
+}
+
+/// The app may close the process as soon as it hears that it ended.
+#[tokio::test(start_paused = true)]
+async fn the_end_waits_until_nothing_is_down() {
+    let _frozen = freeze();
+    let server = RealServer::start().await;
+    let released = Arc::new(AtomicBool::new(false));
+    let done = released.clone();
+    let agent = Agent::reacting(server.address(), Scene::Works, LOOPBACK, move |event| {
+        if *event == InputEvent::ReleaseAll {
+            thread::sleep(Duration::from_millis(300));
+            done.store(true, Ordering::Relaxed);
+        }
+    });
+    let mut session = Session::with(server, agent, true).await;
+    session.technician.send(Kind::End, b"").await;
+    assert_eq!(session.agent.ended().await, EndReason::TechnicianFinished);
+    assert!(released.load(Ordering::Relaxed));
 }
 
 // --- Endings -----------------------------------------------------------------
@@ -414,7 +568,8 @@ async fn finish_tells_the_technician() {
     // The connection is still open, for that message to arrive. But nothing is
     // pressed any more, nobody captures the screen, and the last images were
     // already on their way.
-    assert_eq!(session.agent.journal.all(), [InputEvent::ReleaseAll]);
+    let journal = session.agent.journal.clone();
+    until("released", || journal.all() == [InputEvent::ReleaseAll]).await;
     let screen = session.agent.screen.clone();
     until("the capture stops", || {
         screen.ended.load(Ordering::Relaxed) == 1
@@ -518,7 +673,7 @@ async fn a_screen_that_fails_ends_with_its_reason() {
         let server = RealServer::start().await;
         let agent = Agent::with(server.address(), scene, LOOPBACK);
         let mut session = Session::with(server, agent, true).await;
-        let told = session.media.told().await;
+        let told = session.told().await;
         assert_eq!(told, EndReason::ScreenUnavailable, "{scene:?}");
         let reason = session.agent.ended().await;
         assert_eq!(reason, EndReason::ScreenUnavailable, "{scene:?}");

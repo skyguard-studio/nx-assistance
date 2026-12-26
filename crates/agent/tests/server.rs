@@ -37,6 +37,26 @@ fn swap_fingerprint(message: &mut [u8]) {
     message[at] = if message[at] == b'0' { b'1' } else { b'0' };
 }
 
+/// The person does it so soon that there is no answer yet.
+#[tokio::test(start_paused = true)]
+async fn finishing_while_the_connection_is_prepared_is_told_too() {
+    let _frozen = freeze();
+    let server = FakeServer::start().await;
+    let (mut agent, mut wire, code) = waiting(&server).await;
+    let mut channel = wire.shake(&code).await;
+    let media = Media::new().await;
+    let offer = channel.seal(Kind::Offer, media.offer.as_bytes()).unwrap();
+    wire.relay_to_agent(&offer).await;
+    let request = agent.request().await;
+    agent.accept(request, true).await;
+    agent.ask(AgentCommand::Finish).await;
+    assert_eq!(agent.ended().await, EndReason::ClientFinished);
+    let (kind, reason) = channel.open(&wire.relayed_by_agent().await).unwrap();
+    assert_eq!(kind, Kind::End);
+    assert_eq!(decode_channel(&reason), Ok(EndReason::ClientFinished));
+    wire.left_by_agent().await;
+}
+
 /// The attempt failed: whoever was trying is told, and nobody else.
 async fn assert_failed_attempt(agent: &mut Agent, wire: &mut Wire) {
     assert_eq!(wire.relayed_by_agent().await, b"");

@@ -38,6 +38,12 @@ pub const CLOSE_WITHIN: Duration = Duration::from_secs(3);
 /// For the video source to stop once the connection is closed.
 pub const SOURCE_STOPS_WITHIN: Duration = Duration::from_secs(1);
 
+/// One event for the mouse or the keyboard, which may have to wait for what
+/// other programs do with it.
+pub const INPUT_WITHIN: Duration = Duration::from_secs(3);
+/// For the keys to be lifted once the session is over.
+pub const RELEASE_WITHIN: Duration = Duration::from_secs(1);
+
 /// Longest name of a technician, in characters.
 pub const MAX_NAME: usize = 64;
 /// Commands and events that may wait between the app and the session.
@@ -45,5 +51,8 @@ pub const MAX_APP_QUEUE: usize = 32;
 /// Messages that may wait in each direction between the session and the
 /// connection to the server.
 pub const MAX_SIGNAL_QUEUE: usize = 16;
+/// Events that may wait for the mouse and the keyboard: some 10 s of somebody
+/// who types fast.
+pub const MAX_WAITING_INPUT: usize = 256;
 /// Messages from the video source that may wait. Then the source waits.
 pub const MAX_VIDEO_MESSAGES: usize = 64;

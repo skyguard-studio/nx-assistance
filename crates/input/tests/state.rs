@@ -64,7 +64,23 @@ struct Desk {
     next: Vec<Next>,
     /// Keys and buttons, by kind and code.
     down: BTreeSet<(u8, u16)>,
+    /// Everything, until the test says otherwise.
     refuses: bool,
+    /// How many releases each call to `lift` had.
+    lifts: Vec<usize>,
+}
+
+/// The key or button of an event, and whether it goes down.
+fn done(e: InputEvent) -> Option<((u8, u16), bool)> {
+    match e {
+        InputEvent::Key {
+            scancode,
+            extended,
+            down,
+        } => Some(((u8::from(extended), scancode), down)),
+        InputEvent::MouseButton { button, down } => Some(((2, button.into()), down)),
+        _ => None,
+    }
 }
 
 /// The mouse and the keyboard of the test, seen from both sides.
@@ -88,6 +104,10 @@ impl Fake {
     fn down(&self) -> usize {
         self.desk().down.len()
     }
+
+    fn refuses(&self, refuses: bool) {
+        self.desk().refuses = refuses;
+    }
 }
 
 impl InputSink for Fake {
@@ -98,19 +118,10 @@ impl InputSink for Fake {
             true => Next::Works,
             false => desk.next.remove(0),
         };
-        if next == Next::Refuses {
+        if next == Next::Refuses || desk.refuses {
             return Err(InputError::Refused);
         }
-        let done = match *e {
-            InputEvent::Key {
-                scancode,
-                extended,
-                down,
-            } => Some(((u8::from(extended), scancode), down)),
-            InputEvent::MouseButton { button, down } => Some(((2, button.into()), down)),
-            _ => None,
-        };
-        match done {
+        match done(*e) {
             Some((what, true)) => _ = desk.down.insert(what),
             Some((what, false)) => _ = desk.down.remove(&what),
             None => {}
@@ -118,6 +129,12 @@ impl InputSink for Fake {
         drop(desk);
         assert_ne!(next, Next::Panics, "on purpose");
         Ok(())
+    }
+
+    fn lift(&mut self, releases: &[InputEvent]) -> usize {
+        self.desk().lifts.push(releases.len());
+        let lifted = |release: &&InputEvent| self.apply(release).is_ok();
+        releases.iter().take_while(lifted).count()
     }
 
     fn still_refuses(&mut self) -> bool {
@@ -154,6 +171,17 @@ fn release_all_lifts_everything_pressed() {
     apply(&mut input, &[InputEvent::ReleaseAll]);
     drop(input);
     assert_eq!(fake.heard(), []);
+}
+
+/// Each call has a cost, and nothing gets in between if there is only one.
+#[test]
+fn everything_is_lifted_in_one_call_and_nothing_in_none() {
+    let (mut input, fake) = tracked();
+    apply(&mut input, &[InputEvent::ReleaseAll, CTRL, MOVE, A, MAIN]);
+    assert!(!input.still_refuses());
+    assert!(fake.desk().lifts.is_empty());
+    apply(&mut input, &[InputEvent::ReleaseAll]);
+    assert_eq!(fake.desk().lifts, [3]);
 }
 
 #[test]
@@ -305,8 +333,98 @@ fn only_what_was_not_lifted_is_tried_again() {
 fn it_says_whether_the_sink_still_refuses() {
     let (mut input, fake) = tracked();
     assert!(!input.still_refuses());
-    fake.desk().refuses = true;
+    fake.refuses(true);
     assert!(input.still_refuses());
+}
+
+/// As with the Ctrl of Ctrl+Shift+Enter, which opens the prompt of Windows.
+#[test]
+fn what_was_let_go_of_is_lifted_when_the_refusal_is_over() {
+    let (mut input, fake) = tracked();
+    apply(&mut input, &[CTRL, A, MAIN]);
+    fake.refuses(true);
+    assert_eq!(input.apply(&up(CTRL)), REFUSED);
+    assert_eq!(input.apply(&up(MAIN)), REFUSED);
+    fake.heard();
+    assert!(input.still_refuses());
+    assert_eq!(fake.heard(), [], "it is known to be in vain");
+    fake.refuses(false);
+    assert!(!input.still_refuses());
+    // And not the one that the technician still holds.
+    assert_eq!(fake.heard(), [up(MAIN), up(CTRL)]);
+    assert!(!input.still_refuses());
+    assert_eq!(fake.heard(), []);
+    apply(&mut input, &[up(A)]);
+    assert_eq!(fake.heard(), [up(A)]);
+}
+
+/// Otherwise a click would arrive with a Ctrl that nobody holds.
+#[test]
+fn what_was_let_go_of_is_lifted_before_the_next_event() {
+    for event in [MAIN, A, MOVE, WHEEL, up(MAIN)] {
+        let (mut input, fake) = tracked();
+        apply(&mut input, &[MAIN, CTRL]);
+        fake.refuses(true);
+        assert_eq!(input.apply(&up(CTRL)), REFUSED);
+        fake.refuses(false);
+        fake.heard();
+        apply(&mut input, &[event]);
+        assert_eq!(fake.heard(), [up(CTRL), event]);
+        apply(&mut input, &[MOVE]);
+        assert_eq!(fake.heard(), [MOVE]);
+    }
+}
+
+#[test]
+fn pressing_it_again_is_to_hold_it() {
+    let (mut input, fake) = tracked();
+    apply(&mut input, &[CTRL, A]);
+    fake.refuses(true);
+    assert_eq!(input.apply(&InputEvent::ReleaseAll), REFUSED);
+    assert_eq!(input.apply(&CTRL), REFUSED);
+    fake.heard();
+    fake.refuses(false);
+    assert!(!input.still_refuses());
+    assert_eq!(fake.heard(), [up(A)]);
+    apply(&mut input, &[MOVE, up(CTRL)]);
+    assert_eq!(fake.heard(), [MOVE, up(CTRL)]);
+    // Also if it could be lifted meanwhile.
+    apply(&mut input, &[CTRL]);
+    fake.refuses(true);
+    assert_eq!(input.apply(&up(CTRL)), REFUSED);
+    fake.refuses(false);
+    fake.heard();
+    apply(&mut input, &[CTRL]);
+    assert!(!input.still_refuses());
+    assert_eq!(fake.heard(), [up(CTRL), CTRL]);
+}
+
+/// The sink may answer for another window than the one that gets the keys.
+#[test]
+fn a_refusal_is_not_over_while_something_is_not_lifted() {
+    let (mut input, fake) = tracked();
+    apply(&mut input, &[CTRL, A]);
+    fake.will([Next::Refuses, Next::Works, Next::Refuses]);
+    assert_eq!(input.apply(&InputEvent::ReleaseAll), REFUSED);
+    fake.heard();
+    // The first part of it is lifted, and the rest is not.
+    assert!(input.still_refuses());
+    assert_eq!(fake.heard(), [up(A), up(CTRL)]);
+    assert!(!input.still_refuses());
+    assert_eq!(fake.heard(), [up(CTRL)]);
+}
+
+/// Such as the click on another window that ends the refusal.
+#[test]
+fn what_cannot_be_lifted_yet_does_not_stop_the_next_event() {
+    let (mut input, fake) = tracked();
+    apply(&mut input, &[CTRL]);
+    fake.will([Next::Refuses, Next::Refuses, Next::Works]);
+    assert_eq!(input.apply(&up(CTRL)), REFUSED);
+    apply(&mut input, &[MAIN]);
+    assert_eq!(fake.heard(), [CTRL, up(CTRL), up(CTRL), MAIN]);
+    assert!(!input.still_refuses());
+    assert_eq!(fake.heard(), [up(CTRL)]);
 }
 
 /// Few different ones, so that they meet.
@@ -349,5 +467,40 @@ proptest! {
         fake.will([]);
         prop_assert_eq!(input.apply(&InputEvent::ReleaseAll), Ok(()));
         prop_assert_eq!(fake.down(), 0);
+    }
+
+    /// While Windows does not refuse, exactly what the technician holds is down.
+    /// What was refused when it was pressed may not be.
+    #[test]
+    fn only_what_is_held_is_down_after_a_refusal(
+        steps in prop::collection::vec((any_event(), any::<bool>()), 0..60),
+    ) {
+        let (mut input, fake) = tracked();
+        let (mut held, mut in_vain) = (BTreeSet::new(), BTreeSet::new());
+        for (event, refuses) in steps {
+            fake.refuses(refuses);
+            let result = input.apply(&event);
+            match done(event) {
+                // Nobody has them, so they never have an effect.
+                Some(((0 | 1, 0) | (2, 5..), _)) => continue,
+                Some((what, true)) => {
+                    if held.insert(what) && result.is_err() {
+                        in_vain.insert(what);
+                    } else if result.is_ok() {
+                        in_vain.remove(&what);
+                    }
+                }
+                Some((what, false)) => _ = held.remove(&what),
+                None if event == InputEvent::ReleaseAll => held.clear(),
+                None => {}
+            }
+            in_vain.retain(|what| held.contains(what));
+            if !refuses {
+                let down = fake.desk().down.clone();
+                prop_assert!(down.is_subset(&held), "{:?} of {:?}", down, held);
+                let reached: BTreeSet<_> = held.difference(&in_vain).copied().collect();
+                prop_assert!(reached.is_subset(&down), "{:?} of {:?}", reached, down);
+            }
+        }
     }
 }

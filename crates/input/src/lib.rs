@@ -24,8 +24,9 @@ pub use win::WinInput;
 ///
 /// All the sessions share it, one after another. The last event of each one is
 /// a `ReleaseAll`, whatever the reason for its ending, and only then does the
-/// next one begin. That is the time to forget everything about the session. A
-/// session that may only look does not use it.
+/// next one begin. That is the time to forget everything about the session,
+/// except what could not be lifted. A session that may only look does not use
+/// it.
 ///
 /// Nothing calls it if the process exits by itself: see `nx_agent::spawn`.
 pub trait InputSink: Send {
@@ -59,10 +60,14 @@ pub trait InputSink: Send {
         releases.iter().take_while(lifted).count()
     }
 
-    /// Whether the last event that it refused would be refused again. After a
-    /// refusal it is asked several times per second until it says `false`, which
-    /// is how the technician hears that it is over. The same limits as for
-    /// `apply` hold.
+    /// Whether the last event that it refused would be refused again, or what
+    /// had to be lifted could not be yet. This is the time to try, as nobody
+    /// may send anything else.
+    ///
+    /// After a refusal it is asked several times per second until it says
+    /// `false`, which is how the technician hears that it is over. If what is
+    /// refused is the last `ReleaseAll` of a session, that goes on without a
+    /// session, or during the next one. The same limits as for `apply` hold.
     fn still_refuses(&mut self) -> bool {
         false
     }

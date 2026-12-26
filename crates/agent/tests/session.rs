@@ -546,21 +546,46 @@ async fn a_flood_does_not_hide_that_the_input_is_refused() {
     }
 }
 
-/// Each session starts from nothing, with what is so then.
+/// As when the technician opens the prompt of Windows with Ctrl+Shift+Enter, and
+/// the session ends there.
 #[tokio::test(start_paused = true)]
-async fn a_refusal_is_not_left_to_the_next_session() {
+async fn what_a_session_left_down_is_lifted_after_it() {
     let _frozen = freeze();
-    let (mut session, sink) = moody_session(true).await;
-    sink.refuses.store(true, Ordering::Relaxed);
+    let server = RealServer::start().await;
+    let sink = Moody::default();
+    let (journal, refuses) = (sink.journal.clone(), sink.refuses.clone());
+    let tracked = TrackedInput::new(sink);
+    let agent = Agent::using(server.address(), journal.clone(), tracked);
+    let mut session = Session::with(server, agent, true).await;
     session.media.send("input", &KEY);
-    while !next_about_input(&mut session.media).await {}
+    until("it arrives", || journal.all() == [KEY]).await;
+    refuses.store(true, Ordering::Relaxed);
     session.technician.send(Kind::End, b"").await;
     assert_eq!(session.agent.ended().await, EndReason::TechnicianFinished);
+    let lifted = InputEvent::Key {
+        scancode: 0x1e,
+        extended: false,
+        down: false,
+    };
+    real_pause(Duration::from_millis(600)).await;
+    assert_eq!(journal.all(), [KEY, lifted], "it was in vain");
+
+    // The next one starts with what is so then.
+    let Session { server, agent, .. } = session;
+    let mut session = Session::with(server, agent, true).await;
+    assert!(next_about_input(&mut session.media).await);
+    session.technician.send(Kind::End, b"").await;
+    assert_eq!(session.agent.ended().await, EndReason::TechnicianFinished);
+    let tries = journal.all().len();
+    // Nobody has control any more.
+    refuses.store(false, Ordering::Relaxed);
+    until("it is lifted", || journal.all().len() > tries).await;
+    real_pause(Duration::from_millis(600)).await;
+    let last = &journal.all()[tries..];
+    assert_eq!(last, [lifted]);
     let Session { server, agent, .. } = session;
     let mut session = Session::with(server, agent, true).await;
     assert!(!next_about_input(&mut session.media).await);
-    session.media.send("input", &KEY);
-    assert!(next_about_input(&mut session.media).await);
 }
 
 /// With what the product uses to remember them.

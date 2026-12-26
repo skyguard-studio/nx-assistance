@@ -39,6 +39,8 @@ struct State {
     release: bool,
     /// A call has not returned yet.
     busy: bool,
+    /// When the last call began, if it was only a question.
+    asked: Option<time::Instant>,
     /// How many calls there have been.
     calls: u64,
     /// The sink panicked in this session.
@@ -46,8 +48,8 @@ struct State {
     /// An event of the technician had no effect in this session. It is logged
     /// once, whatever they send: they could fill the log.
     refused: bool,
-    /// The sink refuses what the technician does, and when to ask it whether that
-    /// is still so.
+    /// The sink refuses what the technician does, or could not lift what the last
+    /// session left down, and when to ask it whether that is still so.
     refusing: Option<time::Instant>,
     /// The agent is gone.
     over: bool,
@@ -64,8 +66,12 @@ enum Task {
 }
 
 impl State {
+    /// Nothing of a session is left to do. A question may be at work, unless it
+    /// takes too long.
     fn is_idle(&self) -> bool {
-        !self.busy && !self.release && self.waiting.is_empty()
+        let is_question = |at: time::Instant| at.elapsed() < INPUT_WITHIN;
+        let is_stuck = self.busy && !self.asked.is_some_and(is_question);
+        !is_stuck && !self.release && self.waiting.is_empty()
     }
 }
 
@@ -89,7 +95,8 @@ impl Shared {
             } else {
                 std::mem::take(&mut state.release).then_some(Task::LiftAll)
             };
-            if next.is_some() {
+            if let Some(task) = next {
+                state.asked = matches!(task, Task::Ask).then(time::Instant::now);
                 state.busy = true;
                 state.calls += 1;
                 self.progress.notify_one();
@@ -122,12 +129,12 @@ impl Shared {
             let mut state = self.state();
             state.busy = false;
             state.refusing = match (task, &result) {
-                // There is nobody to tell any more.
-                (Task::LiftAll, _) => None,
+                // Also after the session, as it may have left something down.
                 (_, Ok(Err(_))) => Some(time::Instant::now() + ASK_AGAIN_AFTER),
-                (Task::Ask, _) => None,
                 // It may have been in another place.
                 (Task::Do(_), _) => state.refusing,
+                // Nothing is left, or it panicked, and it would for ever.
+                (Task::LiftAll | Task::Ask, _) => None,
             };
             match result {
                 Ok(Ok(())) => {}
@@ -135,7 +142,8 @@ impl Shared {
                 Ok(Err(error)) if matches!(task, Task::LiftAll) => {
                     warn!(%error, "what is down was not lifted");
                 }
-                Ok(Err(error)) if !state.refused => {
+                // A question is about something that is already in the log.
+                Ok(Err(error)) if matches!(task, Task::Do(_)) && !state.refused => {
                     state.refused = true;
                     warn!(%error, "some input has no effect");
                 }
@@ -179,11 +187,13 @@ impl Hands {
         }
         state.panicked = false;
         state.refused = false;
+        // What the last session left down may not be lifted yet.
+        let refused = state.refusing.is_some();
         drop(state);
         Ok(Grip {
             hands: self,
             watched: None,
-            refused: false,
+            refused,
         })
     }
 
@@ -311,6 +321,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::sync::mpsc;
 
+    use nx_input::TrackedInput;
     use tokio::time::timeout;
 
     use super::*;
@@ -540,6 +551,8 @@ mod tests {
         when_asked: Mutex<Option<fn()>>,
         /// As many events as it gets are added here, so that some always wait.
         flooded: Mutex<Option<Arc<Shared>>>,
+        /// What had an effect.
+        done: Mutex<Vec<InputEvent>>,
     }
 
     impl Moody {
@@ -549,6 +562,10 @@ mod tests {
 
         fn asked(&self) -> usize {
             self.0.asked.load(Relaxed)
+        }
+
+        fn done(&self) -> Vec<InputEvent> {
+            self.0.done.lock().unwrap().clone()
         }
 
         fn answer(&self) -> Result<(), InputError> {
@@ -564,10 +581,11 @@ mod tests {
             if let Some(shared) = &*self.0.flooded.lock().unwrap() {
                 shared.state().waiting.push_back(*e);
             }
-            match e {
-                InputEvent::MouseMove { .. } => Ok(()),
-                _ => self.answer(),
+            if !matches!(e, InputEvent::MouseMove { .. }) {
+                self.answer()?;
             }
+            self.0.done.lock().unwrap().push(*e);
+            Ok(())
         }
 
         fn still_refuses(&mut self) -> bool {
@@ -665,17 +683,16 @@ mod tests {
         assert_eq!(news, GripNews::Refused(false));
     }
 
+    /// Unless it left something down.
     #[tokio::test]
     async fn a_refusal_ends_with_its_session() {
-        let sink = Moody::default();
-        let mut hands = Hands::new(Box::new(sink.clone()));
+        let (mut hands, sink) = tracked();
         let mut grip = hands.grab().unwrap();
         sink.set(true);
-        grip.apply(key(1)).unwrap();
+        grip.apply(InputEvent::Wheel { dx: 0, dy: 120 }).unwrap();
         assert_eq!(heard(&mut grip).await, GripNews::Refused(true));
         drop(grip);
         hands.released().await;
-        // Nobody is asked between sessions, so the next one can begin.
         let asked = sink.asked();
         tokio::time::sleep(2 * ASK_AGAIN_AFTER).await;
         assert_eq!(sink.asked(), asked);
@@ -698,6 +715,139 @@ mod tests {
             grip.apply(key(1)).unwrap();
             assert_eq!(heard(&mut grip).await, GripNews::Refused(true));
             assert_eq!(heard(&mut grip).await, GripNews::Failed);
+        }
+    }
+
+    fn up(scancode: u16) -> InputEvent {
+        InputEvent::Key {
+            scancode,
+            extended: false,
+            down: false,
+        }
+    }
+
+    /// Hands that remember what is down, as in the product.
+    fn tracked() -> (Hands, Moody) {
+        let sink = Moody::default();
+        (Hands::new(Box::new(TrackedInput::new(sink.clone()))), sink)
+    }
+
+    /// A session that ends while Windows refuses, with a key down.
+    async fn left_down() -> (Hands, Moody) {
+        let (mut hands, sink) = tracked();
+        leave_down(&mut hands, &sink).await;
+        (hands, sink)
+    }
+
+    async fn leave_down(hands: &mut Hands, sink: &Moody) {
+        let mut grip = hands.grab().unwrap();
+        grip.apply(key(1)).unwrap();
+        until(|| sink.done() == [key(1)]);
+        sink.set(true);
+        drop(grip);
+        hands.released().await;
+    }
+
+    #[tokio::test]
+    async fn what_was_let_go_of_is_lifted_without_another_event() {
+        let (mut hands, sink) = tracked();
+        let mut grip = hands.grab().unwrap();
+        for event in [key(1), key(2)] {
+            grip.apply(event).unwrap();
+        }
+        until(|| sink.done().len() == 2);
+        sink.set(true);
+        grip.apply(up(1)).unwrap();
+        assert_eq!(heard(&mut grip).await, GripNews::Refused(true));
+        sink.set(false);
+        assert_eq!(heard(&mut grip).await, GripNews::Refused(false));
+        // The other one is still held.
+        assert_eq!(sink.done(), [key(1), key(2), up(1)]);
+    }
+
+    #[tokio::test]
+    async fn what_a_session_left_down_is_lifted_after_it() {
+        let (hands, sink) = left_down().await;
+        until(|| sink.asked() > 0);
+        let asked = sink.asked();
+        tokio::time::sleep(4 * ASK_AGAIN_AFTER).await;
+        let times = sink.asked() - asked;
+        assert!((1..=4).contains(&times), "asked {times} times");
+        sink.set(false);
+        until(|| sink.done() == [key(1), up(1)]);
+        // Then there is nothing to ask.
+        until(|| hands.shared.state().refusing.is_none());
+        let asked = sink.asked();
+        tokio::time::sleep(2 * ASK_AGAIN_AFTER).await;
+        assert_eq!(sink.asked(), asked);
+        assert_eq!(sink.done(), [key(1), up(1)]);
+    }
+
+    #[tokio::test]
+    async fn the_next_session_knows_that_it_is_still_refused() {
+        let (mut hands, sink) = left_down().await;
+        let mut grip = hands.grab().unwrap();
+        assert!(grip.is_refused());
+        assert!(is_quiet(&mut grip).await);
+        sink.set(false);
+        assert_eq!(heard(&mut grip).await, GripNews::Refused(false));
+        assert_eq!(sink.done(), [key(1), up(1)]);
+    }
+
+    #[tokio::test]
+    async fn a_session_may_begin_during_a_question() {
+        let (mut hands, sink) = tracked();
+        *sink.0.when_asked.lock().unwrap() = Some(|| thread::sleep(Duration::from_secs(1)));
+        leave_down(&mut hands, &sink).await;
+        until(|| sink.asked() > 0);
+        assert!(hands.shared.state().busy);
+        let mut grip = hands.grab().unwrap();
+        // It is as any other call for that session.
+        *sink.0.when_asked.lock().unwrap() = None;
+        sink.set(false);
+        assert_eq!(heard(&mut grip).await, GripNews::Refused(false));
+    }
+
+    #[tokio::test]
+    async fn nobody_has_control_if_a_question_hangs() {
+        let hang: fn() = || thread::sleep(INPUT_WITHIN + Duration::from_secs(2));
+        let (mut hands, sink) = tracked();
+        *sink.0.when_asked.lock().unwrap() = Some(hang);
+        leave_down(&mut hands, &sink).await;
+        until(|| sink.asked() > 0);
+        *sink.0.when_asked.lock().unwrap() = None;
+        tokio::time::sleep(INPUT_WITHIN + Duration::from_millis(100)).await;
+        let grabbed = hands.grab().map(|_| ());
+        assert_eq!(grabbed, Err(EndReason::InputUnavailable));
+        until(|| hands.grab().is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_question_that_panics_between_sessions_is_not_repeated() {
+        let (mut hands, sink) = tracked();
+        *sink.0.when_asked.lock().unwrap() = Some(|| panic!("on purpose"));
+        leave_down(&mut hands, &sink).await;
+        until(|| sink.asked() > 0);
+        tokio::time::sleep(2 * ASK_AGAIN_AFTER).await;
+        assert_eq!(sink.asked(), 1);
+        // The next one can begin, and lifts it at its end.
+        *sink.0.when_asked.lock().unwrap() = None;
+        sink.set(false);
+        drop(hands.grab().unwrap());
+        until(|| sink.done() == [key(1), up(1)]);
+    }
+
+    #[tokio::test]
+    async fn the_thread_ends_with_the_agent_after_a_last_attempt() {
+        for refuses in [true, false] {
+            let (hands, sink) = left_down().await;
+            until(|| sink.asked() > 0);
+            sink.set(refuses);
+            drop(hands);
+            // The thread had the other one.
+            until(|| Arc::strong_count(&sink.0) == 1);
+            let lifted = sink.done() == [key(1), up(1)];
+            assert_eq!(lifted, !refuses);
         }
     }
 
@@ -731,14 +881,41 @@ mod tests {
         shared.state().waiting.extend(sent);
         shared.state().release = ends;
         shared.state().over = true;
+        logged_while(|| shared.serve(Box::new(Refusing)))
+    }
+
+    fn logged_while(work: impl FnOnce()) -> Vec<String> {
         let log = Log::default();
         let writer = log.clone();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(move || writer.clone())
             .finish();
-        tracing::subscriber::with_default(subscriber, || shared.serve(Box::new(Refusing)));
+        tracing::subscriber::with_default(subscriber, work);
         let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
         log.lines().map(str::to_owned).collect()
+    }
+
+    /// Neither after a session nor during the next one.
+    #[test]
+    fn questions_are_not_logged() {
+        let sink = Moody::default();
+        sink.set(true);
+        let shared = Arc::new(Shared::default());
+        shared.state().waiting.push_back(key(1));
+        shared.state().release = true;
+        let (served, tracked) = (shared.clone(), TrackedInput::new(sink.clone()));
+        let serve = move || logged_while(|| served.serve(Box::new(tracked)));
+        let log = thread::spawn(serve);
+        until(|| sink.asked() > 0);
+        // As `grab` does.
+        shared.state().refused = false;
+        let asked = sink.asked();
+        until(|| sink.asked() > asked + 1);
+        shared.state().over = true;
+        shared.added.notify_one();
+        let log = log.join().unwrap();
+        // What the technician did, and what was not lifted at the end.
+        assert_eq!(log.len(), 2, "{log:?}");
     }
 
     #[test]

@@ -50,6 +50,10 @@ pub struct Connected {
 
 pub const KEYFRAME: &str = "a keyframe";
 
+/// Each packet of the handshake that gets lost is sent again, and waits longer
+/// every time: 1 s, 2 s, 4 s...
+pub const CONNECTING: Duration = Duration::from_secs(20);
+
 fn base_config() -> RtcConfig {
     Rtc::builder()
         .clear_codecs()
@@ -157,9 +161,13 @@ impl Connected {
     }
 
     pub async fn next(&mut self) -> Seen {
-        tokio::time::timeout(Duration::from_secs(5), self.seen.recv())
+        self.next_within(Duration::from_secs(5)).await
+    }
+
+    pub async fn next_within(&mut self, time: Duration) -> Seen {
+        tokio::time::timeout(time, self.seen.recv())
             .await
-            .expect("nothing reached the technician in 5 s")
+            .expect("nothing reached the technician in time")
             .expect("the technician stopped")
     }
 

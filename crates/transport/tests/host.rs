@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{Connected, Seen, Technician, frame};
+use common::{CONNECTING, Connected, Seen, Technician, frame};
 use nx_protocol::MAX_CHANNEL_BYTES;
 use nx_transport::{Channel, Ending, HostEvent, HostPeer, TestNet, TransportError};
 use tokio::sync::{Mutex, MutexGuard};
@@ -40,9 +40,10 @@ async fn connect_with(
 ) -> (HostPeer, Connected) {
     let (mut host, answer) = HostPeer::accept_with(&offer, &[], net).await.unwrap();
     let mut technician = technician.start(&answer);
-    while next_event(&mut host).await != (HostEvent::Connected { relayed: false }) {}
+    let connected = HostEvent::Connected { relayed: false };
+    while next_event_within(&mut host, CONNECTING).await != connected {}
     // It may be a little later: its last handshake packet can get lost.
-    while !matches!(technician.next().await, Seen::Connected) {}
+    while !matches!(technician.next_within(CONNECTING).await, Seen::Connected) {}
     (host, technician)
 }
 

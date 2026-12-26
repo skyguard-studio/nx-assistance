@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use nx_media::EncodedFrame;
+use nx_media::{EncodedFrame, FIRST_ESTIMATE};
 use nx_protocol::{IceServer, MAX_CHANNEL_BYTES};
 use str0m::bwe::{Bitrate, BweKind};
 use str0m::change::SdpOffer;
@@ -28,7 +28,7 @@ use crate::video::{VideoQueue, VideoSender, VideoTrack};
 use crate::{Channel, Ending, HostEvent, TransportError};
 
 /// Where the estimate starts, until the first measurements.
-const INITIAL_BITRATE: Bitrate = Bitrate::mbps(4);
+const INITIAL_BITRATE: Bitrate = Bitrate::bps(FIRST_ESTIMATE as u64);
 /// Capacity worth looking for in the end: 20 Mbps of video, which should not
 /// take up more than 85 % of what there is.
 const HIGHEST_GOAL: Bitrate = Bitrate::mbps(24);

@@ -122,6 +122,8 @@ impl Pace {
         if changed > SUDDEN && self.changed <= SUDDEN {
             let before = self.sudden_at.replace(now);
             self.exception = before.is_none_or(|at| at + WINDOW <= now);
+            // Also if it is not one, although a light film would not need it:
+            // what comes after another new screen may be a page.
             self.qp = self.qp.max(for_text(keyframe_limit(bps), self.pixels));
         }
         self.changed = changed;
@@ -289,6 +291,24 @@ mod tests {
             bits += if i >= 300 { bytes as u32 * 8 } else { 0 };
         }
         assert!(bits / 5 < bps / 4 * 5, "{} b/s", bits / 5);
+    }
+
+    #[test]
+    fn a_page_right_after_another_leaves_as_soon() {
+        let start = Instant::now();
+        let bps = 5 * MBPS;
+        let mut pace = Pace::new(PIXELS);
+        // Three pages per second, and meanwhile each one gets sharper.
+        for i in 0..120 {
+            let now = start + FRAME * i;
+            let page = i % 20 == 0;
+            let qp = pace.next(now, bps, if page { 0.9 } else { 0.0 });
+            let sharpest = if page { 725_000.0 } else { 3_000.0 };
+            let bytes = sharpest * (-f64::from(qp - SHARPEST) / 7.0).exp2();
+            pace.spend(now, bps, (qp, bytes as usize), i == 0);
+            let limit = keyframe_limit(bps) * 5 / 4;
+            assert!(i == 0 || bytes as usize <= limit, "{bytes} for image {i}");
+        }
     }
 
     #[test]

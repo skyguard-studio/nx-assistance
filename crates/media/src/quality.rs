@@ -10,8 +10,10 @@ const SHARE: f64 = 0.8;
 /// matters sooner: 6 % above this share is all that the transport lets through.
 const WORTH_LOWERING: f64 = 0.95;
 const WORTH_RAISING: f64 = 1.15;
-/// What the transport supposes until it has measured something.
-const FIRST_ESTIMATE: u32 = 4_000_000;
+/// What the transport supposes until it has measured something, in bits per
+/// second. It is here because both sides need it, and the transport can see this
+/// crate.
+pub const FIRST_ESTIMATE: u32 = 4_000_000;
 
 /// Follows the estimated capacity of the network.
 #[derive(Debug, Clone)]

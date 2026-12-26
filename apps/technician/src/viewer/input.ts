@@ -116,8 +116,9 @@ export class ViewerInput {
     if (bit === undefined) return;
     const down = (e.buttons & bit) !== 0;
     const position = this.#position(e);
-    if (down === this.#buttons.has(e.button) || !position) return;
+    if (down === this.#buttons.has(e.button)) return;
     if (down) {
+      if (!position) return;
       this.#buttons.add(e.button);
       // To hear of its end wherever it is.
       this.#video.setPointerCapture(e.pointerId);
@@ -192,11 +193,13 @@ export class ViewerInput {
   }
 
   /** The position goes in the same channel, as the movements may arrive later or
-   * never. */
-  #sendAt(position: Position, event: InputEvent): void {
-    this.#waiting = undefined;
-    this.#sent = position;
-    this.#send("input", { type: "mouseMove", ...position });
+   * never. Without an image there is none, and a button has to be lifted anyway. */
+  #sendAt(position: Position | null, event: InputEvent): void {
+    if (position) {
+      this.#waiting = undefined;
+      this.#sent = position;
+      this.#send("input", { type: "mouseMove", ...position });
+    }
     this.#send("input", event);
   }
 

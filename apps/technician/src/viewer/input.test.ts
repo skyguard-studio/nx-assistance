@@ -288,6 +288,23 @@ describe("the mouse", () => {
     expect(news()).toEqual([]);
   });
 
+  test("a button is lifted even if there is no image at that moment", () => {
+    const hidden = { box: rect(0, 0, 0, 0) };
+    for (const nothing of [hidden, { videoWidth: 0, videoHeight: 0 }]) {
+      video = new FakeVideo();
+      listen();
+      press(2, ...TOP_LEFT);
+      news();
+      Object.assign(video, nothing);
+      // There is no place for a press.
+      press(0, 480, 320);
+      expect(news()).toEqual([]);
+      lift(0, 480, 320);
+      lift(2, 480, 320);
+      expect(news()).toEqual([["input", button(2, false)]]);
+    }
+  });
+
   test("a click gives the focus to the viewer", () => {
     listen();
     page.activeElement = null;

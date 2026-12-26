@@ -466,6 +466,8 @@ struct Connection<'a> {
     video: VideoTrack,
     /// Capacity that `rtc` looks for. It tries out up to twice as much.
     goal: Bitrate,
+    /// There has been an estimate that is not the one it started with.
+    measured: bool,
     channels: [Option<ChannelId>; Channel::ALL.len()],
     connected: bool,
     /// The last sign of life, or the start.
@@ -528,6 +530,7 @@ impl<'a> Connection<'a> {
             path: None,
             video: VideoTrack::new(now, mid, pt, INITIAL_BITRATE),
             goal: INITIAL_BITRATE,
+            measured: false,
             channels: [None; Channel::ALL.len()],
             connected: false,
             heard_at: now,
@@ -656,7 +659,15 @@ impl<'a> Connection<'a> {
             Event::IceConnectionStateChange(IceConnectionState::Disconnected) if self.connected => {
                 Err(LOST)
             }
+            // The first one is only what it was told to suppose, and may be far
+            // from what fits.
+            Event::EgressBitrateEstimate(BweKind::Twcc { estimate, .. })
+                if !self.measured && estimate == INITIAL_BITRATE =>
+            {
+                Ok(())
+            }
             Event::EgressBitrateEstimate(BweKind::Twcc { estimate, .. }) => {
+                self.measured = true;
                 self.video.set_estimate(Instant::now(), estimate);
                 self.look_for_more(estimate);
                 let bps = u32::try_from(estimate.as_u64()).unwrap_or(u32::MAX);
@@ -690,10 +701,6 @@ impl<'a> Connection<'a> {
     }
 
     fn look_for_more(&mut self, estimate: Bitrate) {
-        // Until it changes it is only a guess, and may be far too high.
-        if estimate == INITIAL_BITRATE {
-            return;
-        }
         let goal = next_goal(self.goal, estimate);
         if goal != self.goal {
             self.goal = goal;

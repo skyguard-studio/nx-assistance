@@ -9,6 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::{CONNECTING, Connected, Seen, Technician, frame};
+use nx_media::FIRST_ESTIMATE;
 use nx_protocol::MAX_CHANNEL_BYTES;
 use nx_transport::{Channel, Ending, HostEvent, HostPeer, TestNet, TransportError};
 use tokio::sync::{Mutex, MutexGuard};
@@ -366,6 +367,31 @@ async fn an_unlimited_network_is_not_taken_for_a_slow_one() {
     let last = *estimates.last().expect("some estimate");
     // Video may use 85 % of it.
     assert!(last > 11_800_000, "{last} bps");
+}
+
+/// What it supposes at first is not an estimate, and may be far from what fits.
+#[tokio::test]
+async fn what_it_supposes_before_measuring_is_not_told() {
+    let _turn = turn().await;
+    let (mut host, _technician) = connect(LOOPBACK).await;
+    let start = Instant::now();
+    let mut ticks = tokio::time::interval(FRAME_TIME);
+    let mut sent = 0;
+    let first = loop {
+        assert!(start.elapsed() < PATIENCE, "no estimate");
+        tokio::select! {
+            _ = ticks.tick() => {
+                host.send_video(frame(sent, sent == 0, 1_300));
+                sent += 1;
+            }
+            event = host.next_event() => {
+                if let HostEvent::Bandwidth(bps) = event.expect("still connected") {
+                    break bps;
+                }
+            }
+        }
+    };
+    assert_ne!(first, FIRST_ESTIMATE);
 }
 
 /// Finding out what fits must not fill the queues of a network where little does.

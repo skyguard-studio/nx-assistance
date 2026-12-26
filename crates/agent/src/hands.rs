@@ -42,8 +42,8 @@ struct State {
     calls: u64,
     /// The sink panicked in this session.
     panicked: bool,
-    /// An event other than `ReleaseAll` had no effect in this session: it is
-    /// logged once.
+    /// An event of the technician had no effect in this session. It is logged
+    /// once, whatever they send: they could fill the log.
     refused: bool,
     /// The agent is gone.
     over: bool,
@@ -60,13 +60,14 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits for the next event for the sink. `None` if there will be no more.
-    fn next(&self) -> Option<InputEvent> {
+    /// Waits for the next event for the sink, and says whether it is the end of
+    /// the session that needs it. `None` if there will be no more.
+    fn next(&self) -> Option<(InputEvent, bool)> {
         let mut state = self.state();
         loop {
-            let mut next = state.waiting.pop_front();
+            let mut next = state.waiting.pop_front().map(|event| (event, false));
             if next.is_none() && std::mem::take(&mut state.release) {
-                next = Some(InputEvent::ReleaseAll);
+                next = Some((InputEvent::ReleaseAll, true));
             }
             if next.is_some() {
                 state.busy = true;
@@ -85,13 +86,14 @@ impl Shared {
     }
 
     fn serve(&self, mut sink: Box<dyn InputSink>) {
-        while let Some(event) = self.next() {
+        while let Some((event, at_the_end)) = self.next() {
             let result = catch_unwind(AssertUnwindSafe(|| sink.apply(&event)));
             let mut state = self.state();
             state.busy = false;
             match result {
                 Ok(Ok(())) => {}
-                Ok(Err(error)) if event == InputEvent::ReleaseAll => {
+                // There is one per session.
+                Ok(Err(error)) if at_the_end => {
                     warn!(%error, "what is down was not lifted");
                 }
                 Ok(Err(error)) if !state.refused => {
@@ -488,10 +490,12 @@ mod tests {
         }
     }
 
-    /// What is logged about these events, which all have no effect.
-    fn logged(events: &[InputEvent]) -> Vec<String> {
+    /// What a session logs when nothing has any effect: neither what the
+    /// technician sends nor, if it ends, lifting what is down.
+    fn logged(sent: &[InputEvent], ends: bool) -> Vec<String> {
         let shared = Shared::default();
-        shared.state().waiting.extend(events);
+        shared.state().waiting.extend(sent);
+        shared.state().release = ends;
         shared.state().over = true;
         let log = Log::default();
         let writer = log.clone();
@@ -504,16 +508,24 @@ mod tests {
     }
 
     #[test]
-    fn keys_that_are_not_lifted_are_always_logged() {
+    fn the_technician_cannot_fill_the_log() {
         let release = InputEvent::ReleaseAll;
-        assert_eq!(logged(&[key(1), key(2)]).len(), 1);
-        // Whatever was refused before or after.
-        for events in [[key(1), key(2), release], [release, key(1), key(2)]] {
-            let log = logged(&events);
-            let about_keys = log.iter().filter(|line| line.contains("was not lifted"));
-            assert_eq!((log.len(), about_keys.count()), (2, 1), "{log:?}");
+        for sent in [[release; 50], [key(1); 50]] {
+            assert_eq!(logged(&sent, false).len(), 1);
         }
-        assert_eq!(logged(&[release, release]).len(), 2);
+        assert_eq!(logged(&[release, key(1), release, key(2)], false).len(), 1);
+    }
+
+    #[test]
+    fn keys_that_are_not_lifted_at_the_end_are_always_logged() {
+        let release = InputEvent::ReleaseAll;
+        // Whatever was refused before.
+        for sent in [&[][..], &[key(1), key(2)], &[release; 50]] {
+            let log = logged(sent, true);
+            let lines = 1 + usize::from(!sent.is_empty());
+            let at_the_end = log.iter().filter(|line| line.contains("was not lifted"));
+            assert_eq!((log.len(), at_the_end.count()), (lines, 1), "{log:?}");
+        }
     }
 
     #[test]

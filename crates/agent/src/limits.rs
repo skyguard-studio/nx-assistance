@@ -44,6 +44,10 @@ pub const INPUT_WITHIN: Duration = Duration::from_secs(3);
 /// For the keys to be lifted once the session is over.
 pub const RELEASE_WITHIN: Duration = Duration::from_secs(1);
 
+/// Between two questions to the mouse and the keyboard on whether they still
+/// refuse what the technician does.
+pub const ASK_AGAIN_AFTER: Duration = Duration::from_millis(250);
+
 /// Before trying again to tell something about the screen, after there was no
 /// room for it on the way to the technician.
 pub const ROOM_AFTER: Duration = Duration::from_millis(50);

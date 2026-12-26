@@ -15,7 +15,7 @@ use tokio::task::yield_now;
 use tokio::time::{Instant, sleep_until, timeout};
 use tracing::{info, warn};
 
-use crate::hands::{Grip, Hands};
+use crate::hands::{Grip, GripNews, Hands};
 use crate::limits::*;
 use crate::session::{App, Request};
 use crate::signal::Signal;
@@ -205,7 +205,7 @@ enum News {
     Direct(Option<HostEvent>),
     Detour(Option<FromServer>),
     Screen(Option<ControlMessage>),
-    InputFailed,
+    Input(GripNews),
 }
 
 impl Session<'_> {
@@ -267,11 +267,10 @@ impl Session<'_> {
             News::Screen(video.message().await)
         };
         let input = async {
-            match grip {
-                Some(grip) => grip.failed().await,
+            News::Input(match grip {
+                Some(grip) => grip.news().await,
                 None => pending().await,
-            }
-            News::InputFailed
+            })
         };
         turns
             .first([
@@ -317,7 +316,11 @@ impl Session<'_> {
                 }
                 Err(EndReason::ScreenUnavailable)
             }
-            News::InputFailed => Err(EndReason::InputUnavailable),
+            News::Input(GripNews::Failed) => Err(EndReason::InputUnavailable),
+            News::Input(GripNews::Refused(refused)) => {
+                self.video.tell(ControlMessage::InputRefused { refused });
+                Ok(())
+            }
         }
     }
 
@@ -343,6 +346,11 @@ impl Session<'_> {
         info!(control = self.permissions.control, "started");
         self.video.set_relayed(relayed);
         self.connected = true;
+        // Whoever has just connected knows nothing. Only later changes are news.
+        if let Some(grip) = &self.grip {
+            let refused = grip.is_refused();
+            self.video.tell(ControlMessage::InputRefused { refused });
+        }
         let started = AgentEvent::Started {
             technician: self.technician.clone(),
             permissions: self.permissions,

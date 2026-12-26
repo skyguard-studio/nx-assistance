@@ -1,10 +1,18 @@
 //! Mouse and keyboard of the client's PC, moved by the technician.
 //!
 //! What is typed never reaches a log, and neither do these errors say it.
+//!
+//! In the product the sink is `TrackedInput::new(WinInput::default())`.
+
+mod tracked;
+mod win;
 
 use std::fmt;
 
 use nx_protocol::InputEvent;
+
+pub use tracked::TrackedInput;
+pub use win::WinInput;
 
 /// Where the technician's mouse and keyboard end up.
 ///
@@ -43,6 +51,21 @@ pub trait InputSink: Send {
     /// failed call pressed, and for the next sessions. Its message is not
     /// hidden, so it must not say what was typed.
     fn apply(&mut self, e: &InputEvent) -> Result<(), InputError>;
+
+    /// Does several releases in that order, all at once if it can. It returns
+    /// how many had an effect, from the first one: the rest are still down.
+    fn lift(&mut self, releases: &[InputEvent]) -> usize {
+        let lifted = |release: &&InputEvent| self.apply(release).is_ok();
+        releases.iter().take_while(lifted).count()
+    }
+
+    /// Whether the last event that it refused would be refused again. After a
+    /// refusal it is asked several times per second until it says `false`, which
+    /// is how the technician hears that it is over. The same limits as for
+    /// `apply` hold.
+    fn still_refuses(&mut self) -> bool {
+        false
+    }
 }
 
 /// Why an event had no effect.

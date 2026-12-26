@@ -466,6 +466,19 @@ pub struct FakeScreen {
 }
 
 impl FakeScreen {
+    fn new(scene: Scene) -> Self {
+        Self {
+            scene,
+            runs: AtomicUsize::new(0),
+            ended: AtomicUsize::new(0),
+            bandwidth: AtomicU32::new(0),
+            broken: AtomicBool::new(false),
+            calm: AtomicBool::new(false),
+            waiting: AtomicBool::new(false),
+            changed: AtomicBool::new(false),
+        }
+    }
+
     pub fn runs(&self) -> usize {
         self.runs.load(Ordering::Relaxed)
     }
@@ -574,17 +587,17 @@ impl Agent {
         net: TestNet,
         react: impl FnMut(&InputEvent) + Send + 'static,
     ) -> Self {
-        let screen = FakeScreen {
-            scene,
-            runs: AtomicUsize::new(0),
-            ended: AtomicUsize::new(0),
-            bandwidth: AtomicU32::new(0),
-            broken: AtomicBool::new(false),
-            calm: AtomicBool::new(false),
-            waiting: AtomicBool::new(false),
-            changed: AtomicBool::new(false),
-        };
-        Self::showing(address, screen, net, react)
+        Self::showing(address, FakeScreen::new(scene), net, react)
+    }
+
+    /// With that mouse and keyboard, which write in that journal.
+    pub fn using(
+        address: ServerAddress,
+        journal: Journal,
+        input: impl InputSink + 'static,
+    ) -> Self {
+        let screen = FakeScreen::new(Scene::Works);
+        Self::assembled(address, screen, LOOPBACK, journal, Box::new(input))
     }
 }
 
@@ -598,6 +611,16 @@ impl<S: VideoSource> Agent<S> {
     ) -> Self {
         let journal = Journal::default();
         let input = Box::new(Reacting(journal.clone(), react));
+        Self::assembled(address, screen, net, journal, input)
+    }
+
+    fn assembled(
+        address: ServerAddress,
+        screen: S,
+        net: TestNet,
+        journal: Journal,
+        input: Box<dyn InputSink>,
+    ) -> Self {
         let screen = Arc::new(screen);
         let config = AgentConfig::new(address, screen.clone(), input);
         let (commands, events) = spawn(config.simulated(net));

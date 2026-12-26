@@ -128,6 +128,7 @@ fn round_trips_every_variant() {
         cursor_shape(32, 16),
         ControlMessage::ScreenProtected(true),
         ControlMessage::ScreenProtected(false),
+        ControlMessage::InputRefused { refused: true },
         ControlMessage::Stats {
             fps: 60,
             hardware: true,
@@ -169,6 +170,10 @@ fn wire_format_is_tagged_camel_case_with_base64() {
         serde_json::json!({"type": "screenProtected", "protected": true})
     );
     assert_eq!(
+        json(&ControlMessage::InputRefused { refused: true }),
+        serde_json::json!({"type": "inputRefused", "refused": true})
+    );
+    assert_eq!(
         json(&ControlMessage::End {
             reason: EndReason::ConnectionLost
         }),
@@ -185,6 +190,40 @@ fn wire_format_is_tagged_camel_case_with_base64() {
             "hotX": u16::MAX, "hotY": u16::MAX, "rgba": "/////w=="
         })
     );
+}
+
+/// The technician's app writes these by hand: see its `input.test.ts`.
+#[test]
+fn input_has_the_wire_format_of_the_technicians_app() {
+    for (event, wire) in [
+        (
+            InputEvent::MouseMove { x: 1, y: u16::MAX },
+            r#"{"type":"mouseMove","x":1,"y":65535}"#,
+        ),
+        (
+            InputEvent::MouseButton {
+                button: 2,
+                down: true,
+            },
+            r#"{"type":"mouseButton","button":2,"down":true}"#,
+        ),
+        (
+            InputEvent::Wheel { dx: 120, dy: -120 },
+            r#"{"type":"wheel","dx":120,"dy":-120}"#,
+        ),
+        (
+            InputEvent::Key {
+                scancode: 0x48,
+                extended: true,
+                down: false,
+            },
+            r#"{"type":"key","scancode":72,"extended":true,"down":false}"#,
+        ),
+        (InputEvent::ReleaseAll, r#"{"type":"releaseAll"}"#),
+    ] {
+        assert_eq!(encode(&event), wire.as_bytes());
+        assert_eq!(decode_channel(wire.as_bytes()), Ok(event));
+    }
 }
 
 #[test]
@@ -361,6 +400,22 @@ fn debug_never_shows_keys() {
     assert!(!text.contains("4660") && !text.contains("1234"), "{text}");
     assert!(!text.contains("extended"), "{text}");
     assert!(text.contains("down: true"), "{text}");
+}
+
+#[test]
+fn debug_never_shows_positions() {
+    for text in [
+        shown(&InputEvent::MouseMove { x: 4660, y: 4661 }),
+        shown(&ControlMessage::Cursor {
+            x: 4660,
+            y: 4661,
+            visible: true,
+            shape_id: 7,
+        }),
+    ] {
+        assert!(!text.contains("466"), "{text}");
+        assert!(!text.contains("123"), "{text}");
+    }
 }
 
 #[test]

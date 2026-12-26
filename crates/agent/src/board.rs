@@ -1,4 +1,4 @@
-//! What the technician has to know about the screen, besides its image.
+//! What the technician has to know, besides the image of the screen.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -19,22 +19,24 @@ pub(crate) struct Board {
 #[derive(Default)]
 struct State {
     /// By `kind`, which is also the order in which they leave.
-    messages: [Option<ControlMessage>; 4],
+    messages: [Option<ControlMessage>; 5],
     /// Nobody will add anything else.
     over: bool,
 }
 
-const SHAPE: usize = 0;
-const POSITION: usize = 2;
+const SHAPE: usize = 1;
+const POSITION: usize = 3;
 
-/// `None` for what is not about the screen.
+/// `None` for what does not wait here.
 fn kind(message: &ControlMessage) -> Option<usize> {
     match message {
+        // It is rare, and those of the screen never end.
+        ControlMessage::InputRefused { .. } => Some(0),
         // Before the positions, which name it.
         ControlMessage::CursorShape { .. } => Some(SHAPE),
-        ControlMessage::ScreenProtected(_) => Some(1),
+        ControlMessage::ScreenProtected(_) => Some(2),
         ControlMessage::Cursor { .. } => Some(POSITION),
-        ControlMessage::Stats { .. } => Some(3),
+        ControlMessage::Stats { .. } => Some(4),
         ControlMessage::End { .. } => None,
     }
 }
@@ -148,6 +150,7 @@ mod tests {
     }
 
     const PROTECTED: ControlMessage = ControlMessage::ScreenProtected(true);
+    const REFUSED: ControlMessage = ControlMessage::InputRefused { refused: true };
 
     /// Everything that can be taken now.
     fn taken(board: &Board) -> Vec<ControlMessage> {
@@ -161,8 +164,12 @@ mod tests {
             board.put(stats(i as u8));
             board.put(position(1, i));
             board.put(ControlMessage::ScreenProtected(i % 2 == 1));
+            board.put(ControlMessage::InputRefused {
+                refused: i % 2 == 1,
+            });
         }
-        assert_eq!(taken(&board), [PROTECTED, position(1, 999), stats(231)]);
+        let last = [REFUSED, PROTECTED, position(1, 999), stats(231)];
+        assert_eq!(taken(&board), last);
         assert_eq!(taken(&board), []);
     }
 
@@ -181,18 +188,20 @@ mod tests {
     #[test]
     fn what_could_not_be_sent_waits_unless_it_is_outdated() {
         let board = Board::default();
-        for message in [PROTECTED, stats(1), position(1, 5), shape(1)] {
+        for message in [PROTECTED, stats(1), position(1, 5), shape(1), REFUSED] {
             board.put_back(message);
         }
-        let all = [shape(1), PROTECTED, position(1, 5), stats(1)];
+        let all = [REFUSED, shape(1), PROTECTED, position(1, 5), stats(1)];
         assert_eq!(taken(&board), all);
         board.put(shape(2));
         board.put(ControlMessage::ScreenProtected(false));
+        let accepted = ControlMessage::InputRefused { refused: false };
+        board.put(accepted.clone());
         for message in all {
             board.put_back(message);
         }
-        let newest = [shape(2), ControlMessage::ScreenProtected(false), stats(1)];
-        assert_eq!(taken(&board), newest);
+        let shown = ControlMessage::ScreenProtected(false);
+        assert_eq!(taken(&board), [accepted, shape(2), shown, stats(1)]);
     }
 
     #[test]

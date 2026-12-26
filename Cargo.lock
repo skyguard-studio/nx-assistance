@@ -2377,6 +2377,8 @@ name = "nx-input"
 version = "0.1.0"
 dependencies = [
  "nx-protocol",
+ "proptest",
+ "windows 0.101.0",
 ]
 
 [[package]]

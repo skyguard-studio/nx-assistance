@@ -18,36 +18,32 @@ pub const MAX_CURSOR_SIDE: u16 = 48;
 )]
 pub enum InputEvent {
     /// Position over the monitor, `0..=65535` on each axis.
-    MouseMove {
-        x: u16,
-        y: u16,
-    },
-    /// 0 left, 1 middle, 2 right, 3 and 4 side buttons.
-    MouseButton {
-        button: u8,
-        down: bool,
-    },
-    Wheel {
-        dx: i16,
-        dy: i16,
-    },
+    MouseMove { x: u16, y: u16 },
+    /// 0 is the main button, whatever hand each person uses, 1 the middle one,
+    /// 2 the other one, and 3 and 4 the side ones.
+    MouseButton { button: u8, down: bool },
+    /// In the units of Windows, 120 for each notch of a wheel and less for a
+    /// finer one. `dy` is positive away from the person, towards the top of a
+    /// page, and `dx` to the right. A browser says `deltaY` the other way round.
+    Wheel { dx: i16, dy: i16 },
+    /// The key at that place of the keyboard, whatever is printed on it: the
+    /// one that Windows gives that code in its messages. `extended` too, so
+    /// 0x45 is `Pause` without it and `NumLock` with it.
     Key {
         scancode: u16,
         extended: bool,
         down: bool,
     },
+    /// Lifts every key and button that is down.
     ReleaseAll,
 }
 
-// Written by hand so that which key was pressed never reaches a log.
+// Written by hand so that neither which key was pressed nor where the pointer
+// is ever reaches a log.
 impl fmt::Debug for InputEvent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MouseMove { x, y } => f
-                .debug_struct("MouseMove")
-                .field("x", x)
-                .field("y", y)
-                .finish(),
+            Self::MouseMove { .. } => f.debug_struct("MouseMove").finish_non_exhaustive(),
             Self::MouseButton { button, down } => f
                 .debug_struct("MouseButton")
                 .field("button", button)
@@ -94,6 +90,12 @@ pub enum ControlMessage {
     },
     // A bare bool has nowhere to sit next to the `type` tag, so it gets a name.
     ScreenProtected(#[serde(with = "protected_field")] bool),
+    /// Whether Windows refuses what the technician does, as with a window of an
+    /// administrator. It is told when the connection starts, if the technician
+    /// has control, and each time it changes.
+    InputRefused {
+        refused: bool,
+    },
     Stats {
         fps: u8,
         hardware: bool,
@@ -104,22 +106,18 @@ pub enum ControlMessage {
     },
 }
 
-// Written by hand so that screen pixels never reach a log.
+// Written by hand so that neither screen pixels nor where the pointer is ever
+// reach a log.
 impl fmt::Debug for ControlMessage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Cursor {
-                x,
-                y,
-                visible,
-                shape_id,
+                visible, shape_id, ..
             } => f
                 .debug_struct("Cursor")
-                .field("x", x)
-                .field("y", y)
                 .field("visible", visible)
                 .field("shape_id", shape_id)
-                .finish(),
+                .finish_non_exhaustive(),
             Self::CursorShape {
                 id,
                 w,
@@ -139,6 +137,10 @@ impl fmt::Debug for ControlMessage {
             Self::ScreenProtected(protected) => {
                 f.debug_tuple("ScreenProtected").field(protected).finish()
             }
+            Self::InputRefused { refused } => f
+                .debug_struct("InputRefused")
+                .field("refused", refused)
+                .finish(),
             Self::Stats {
                 fps,
                 hardware,

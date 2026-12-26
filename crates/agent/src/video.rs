@@ -149,10 +149,15 @@ impl Video {
         Self { requests, board }
     }
 
-    /// What the source tells the technician. `None` once it has returned, or
+    /// What there is to tell the technician. `None` once it has returned, or
     /// panicked.
     pub async fn message(&self) -> Option<ControlMessage> {
         self.board.next().await
+    }
+
+    /// Leaves something else for the technician among what the source tells.
+    pub(crate) fn tell(&self, message: ControlMessage) {
+        self.board.put(message);
     }
 
     /// Sends one of those messages. `false` if there was no room for it: it will

@@ -5,8 +5,9 @@ use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
+use std::time::{self, Duration};
 
-use nx_input::InputSink;
+use nx_input::{InputError, InputSink};
 use nx_protocol::{EndReason, InputEvent};
 use tokio::sync::Notify;
 use tokio::time::{Instant, timeout_at};
@@ -45,8 +46,21 @@ struct State {
     /// An event of the technician had no effect in this session. It is logged
     /// once, whatever they send: they could fill the log.
     refused: bool,
+    /// The sink refuses what the technician does, and when to ask it whether that
+    /// is still so.
+    refusing: Option<time::Instant>,
     /// The agent is gone.
     over: bool,
+}
+
+/// What the thread does next.
+#[derive(Clone, Copy)]
+enum Task {
+    Do(InputEvent),
+    /// The session is over.
+    LiftAll,
+    /// Find out whether the sink still refuses.
+    Ask,
 }
 
 impl State {
@@ -60,15 +74,21 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits for the next event for the sink, and says whether it is the end of
-    /// the session that needs it. `None` if there will be no more.
-    fn next(&self) -> Option<(InputEvent, bool)> {
+    /// Waits for the next task. `None` if there will be no more.
+    fn next(&self) -> Option<Task> {
         let mut state = self.state();
         loop {
-            let mut next = state.waiting.pop_front().map(|event| (event, false));
-            if next.is_none() && std::mem::take(&mut state.release) {
-                next = Some((InputEvent::ReleaseAll, true));
-            }
+            let ask_in = state
+                .refusing
+                .map(|at| at.saturating_duration_since(time::Instant::now()));
+            let next = if ask_in == Some(Duration::ZERO) {
+                // First of all, as there may always be something waiting.
+                Some(Task::Ask)
+            } else if let Some(event) = state.waiting.pop_front() {
+                Some(Task::Do(event))
+            } else {
+                std::mem::take(&mut state.release).then_some(Task::LiftAll)
+            };
             if next.is_some() {
                 state.busy = true;
                 state.calls += 1;
@@ -78,22 +98,41 @@ impl Shared {
             if state.over {
                 return None;
             }
-            state = self
-                .added
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
+            state = match ask_in {
+                Some(time) => {
+                    let woken = self.added.wait_timeout(state, time);
+                    woken.unwrap_or_else(PoisonError::into_inner).0
+                }
+                None => {
+                    let woken = self.added.wait(state);
+                    woken.unwrap_or_else(PoisonError::into_inner)
+                }
+            };
         }
     }
 
     fn serve(&self, mut sink: Box<dyn InputSink>) {
-        while let Some((event, at_the_end)) = self.next() {
-            let result = catch_unwind(AssertUnwindSafe(|| sink.apply(&event)));
+        while let Some(task) = self.next() {
+            let result = catch_unwind(AssertUnwindSafe(|| match task {
+                Task::Do(event) => sink.apply(&event),
+                Task::LiftAll => sink.apply(&InputEvent::ReleaseAll),
+                Task::Ask if sink.still_refuses() => Err(InputError::Refused),
+                Task::Ask => Ok(()),
+            }));
             let mut state = self.state();
             state.busy = false;
+            state.refusing = match (task, &result) {
+                // There is nobody to tell any more.
+                (Task::LiftAll, _) => None,
+                (_, Ok(Err(_))) => Some(time::Instant::now() + ASK_AGAIN_AFTER),
+                (Task::Ask, _) => None,
+                // It may have been in another place.
+                (Task::Do(_), _) => state.refusing,
+            };
             match result {
                 Ok(Ok(())) => {}
                 // There is one per session.
-                Ok(Err(error)) if at_the_end => {
+                Ok(Err(error)) if matches!(task, Task::LiftAll) => {
                     warn!(%error, "what is down was not lifted");
                 }
                 Ok(Err(error)) if !state.refused => {
@@ -144,6 +183,7 @@ impl Hands {
         Ok(Grip {
             hands: self,
             watched: None,
+            refused: false,
         })
     }
 
@@ -177,6 +217,17 @@ pub(crate) struct Grip<'a> {
     hands: &'a mut Hands,
     /// The last call that was seen at work, and when it has taken too long.
     watched: Option<(u64, Instant)>,
+    /// What `news` said last about that.
+    refused: bool,
+}
+
+/// What a session has to know about its hands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GripNews {
+    /// What the technician does has no effect, or it has again.
+    Refused(bool),
+    /// The sink has panicked or takes too long.
+    Failed,
 }
 
 impl Grip<'_> {
@@ -204,15 +255,24 @@ impl Grip<'_> {
         Ok(())
     }
 
-    /// Resolves when the sink panics or takes too long. It may be dropped and
-    /// called again: the time that a call has taken is not forgotten.
-    pub async fn failed(&mut self) {
+    /// Whether what the technician does has no effect, as `news` said last.
+    pub fn is_refused(&self) -> bool {
+        self.refused
+    }
+
+    /// The next thing to know. It may be dropped and called again: the time that
+    /// a call has taken is not forgotten.
+    pub async fn news(&mut self) -> GripNews {
         let shared = &self.hands.shared;
         loop {
             let call = {
                 let state = shared.state();
                 if state.panicked {
-                    return;
+                    return GripNews::Failed;
+                }
+                if state.refusing.is_some() != self.refused {
+                    self.refused = !self.refused;
+                    return GripNews::Refused(self.refused);
                 }
                 state.busy.then_some(state.calls)
             };
@@ -227,7 +287,7 @@ impl Grip<'_> {
             self.watched = Some((call, until));
             if timeout_at(until, shared.progress.notified()).await.is_err() {
                 warn!("the input is stuck");
-                return;
+                return GripNews::Failed;
             }
         }
     }
@@ -247,10 +307,10 @@ impl Drop for Grip<'_> {
 #[cfg(test)]
 mod tests {
     use std::io;
+    use std::sync::atomic::Ordering::Relaxed;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::sync::mpsc;
-    use std::time::Duration;
 
-    use nx_input::InputError;
     use tokio::time::timeout;
 
     use super::*;
@@ -332,7 +392,7 @@ mod tests {
     }
 
     async fn fails_within(grip: &mut Grip<'_>, time: Duration) -> bool {
-        timeout(time, grip.failed()).await.is_ok()
+        timeout(time, grip.news()).await == Ok(GripNews::Failed)
     }
 
     #[test]
@@ -464,6 +524,180 @@ mod tests {
             assert_eq!(strings.call(), InputEvent::ReleaseAll);
             strings.order(Order::Panic);
             until(|| hands.shared.state().is_idle());
+        }
+    }
+
+    /// It refuses while the test says so, except the movements.
+    #[derive(Clone, Default)]
+    struct Moody(Arc<Mood>);
+
+    #[derive(Default)]
+    struct Mood {
+        refuses: AtomicBool,
+        /// How many times it was asked whether it still does.
+        asked: AtomicUsize,
+        /// What it does then, besides answering.
+        when_asked: Mutex<Option<fn()>>,
+        /// As many events as it gets are added here, so that some always wait.
+        flooded: Mutex<Option<Arc<Shared>>>,
+    }
+
+    impl Moody {
+        fn set(&self, refuses: bool) {
+            self.0.refuses.store(refuses, Relaxed);
+        }
+
+        fn asked(&self) -> usize {
+            self.0.asked.load(Relaxed)
+        }
+
+        fn answer(&self) -> Result<(), InputError> {
+            match self.0.refuses.load(Relaxed) {
+                true => Err(InputError::Refused),
+                false => Ok(()),
+            }
+        }
+    }
+
+    impl InputSink for Moody {
+        fn apply(&mut self, e: &InputEvent) -> Result<(), InputError> {
+            if let Some(shared) = &*self.0.flooded.lock().unwrap() {
+                shared.state().waiting.push_back(*e);
+            }
+            match e {
+                InputEvent::MouseMove { .. } => Ok(()),
+                _ => self.answer(),
+            }
+        }
+
+        fn still_refuses(&mut self) -> bool {
+            self.0.asked.fetch_add(1, Relaxed);
+            let act = *self.0.when_asked.lock().unwrap();
+            if let Some(act) = act {
+                act();
+            }
+            self.answer().is_err()
+        }
+    }
+
+    /// The next news, in real time.
+    async fn heard(grip: &mut Grip<'_>) -> GripNews {
+        let news = timeout(Duration::from_secs(5), grip.news()).await;
+        news.expect("nothing happened")
+    }
+
+    async fn is_quiet(grip: &mut Grip<'_>) -> bool {
+        timeout(3 * ASK_AGAIN_AFTER, grip.news()).await.is_err()
+    }
+
+    #[tokio::test]
+    async fn a_refusal_is_told_once_and_so_is_its_end() {
+        let sink = Moody::default();
+        let mut hands = Hands::new(Box::new(sink.clone()));
+        let mut grip = hands.grab().unwrap();
+        grip.apply(key(1)).unwrap();
+        assert!(is_quiet(&mut grip).await);
+        assert!(!grip.is_refused());
+        for _ in 0..2 {
+            sink.set(true);
+            for _ in 0..50 {
+                grip.apply(key(1)).unwrap();
+            }
+            assert_eq!(heard(&mut grip).await, GripNews::Refused(true));
+            assert!(grip.is_refused());
+            assert!(is_quiet(&mut grip).await);
+            // Without anybody doing anything.
+            sink.set(false);
+            assert_eq!(heard(&mut grip).await, GripNews::Refused(false));
+            assert!(!grip.is_refused());
+            let asked = sink.asked();
+            assert!(is_quiet(&mut grip).await);
+            assert_eq!(sink.asked(), asked, "there is nothing to ask");
+        }
+    }
+
+    /// What was so while nobody listened is not told if it is over.
+    #[tokio::test]
+    async fn only_how_it_is_now_is_told() {
+        let sink = Moody::default();
+        let mut hands = Hands::new(Box::new(sink.clone()));
+        let mut grip = hands.grab().unwrap();
+        sink.set(true);
+        grip.apply(key(1)).unwrap();
+        until(|| sink.asked() > 0);
+        sink.set(false);
+        until(|| grip.hands.shared.state().refusing.is_none());
+        assert!(is_quiet(&mut grip).await);
+    }
+
+    /// The technician goes on moving the mouse over that window.
+    #[tokio::test]
+    async fn what_has_an_effect_elsewhere_does_not_end_a_refusal() {
+        let sink = Moody::default();
+        let mut hands = Hands::new(Box::new(sink.clone()));
+        let mut grip = hands.grab().unwrap();
+        sink.set(true);
+        grip.apply(key(1)).unwrap();
+        assert_eq!(heard(&mut grip).await, GripNews::Refused(true));
+        for x in 0..50 {
+            grip.apply(InputEvent::MouseMove { x, y: 0 }).unwrap();
+            let news = timeout(Duration::from_millis(5), grip.news()).await;
+            assert!(news.is_err(), "{news:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_flood_does_not_hide_the_end_of_a_refusal() {
+        let sink = Moody::default();
+        let mut hands = Hands::new(Box::new(sink.clone()));
+        *sink.0.flooded.lock().unwrap() = Some(hands.shared.clone());
+        let mut grip = hands.grab().unwrap();
+        for _ in 0..2 {
+            grip.apply(InputEvent::MouseMove { x: 1, y: 1 }).unwrap();
+        }
+        sink.set(true);
+        grip.apply(key(1)).unwrap();
+        assert_eq!(heard(&mut grip).await, GripNews::Refused(true));
+        sink.set(false);
+        let news = heard(&mut grip).await;
+        // Otherwise the thread would never end.
+        *sink.0.flooded.lock().unwrap() = None;
+        assert_eq!(news, GripNews::Refused(false));
+    }
+
+    #[tokio::test]
+    async fn a_refusal_ends_with_its_session() {
+        let sink = Moody::default();
+        let mut hands = Hands::new(Box::new(sink.clone()));
+        let mut grip = hands.grab().unwrap();
+        sink.set(true);
+        grip.apply(key(1)).unwrap();
+        assert_eq!(heard(&mut grip).await, GripNews::Refused(true));
+        drop(grip);
+        hands.released().await;
+        // Nobody is asked between sessions, so the next one can begin.
+        let asked = sink.asked();
+        tokio::time::sleep(2 * ASK_AGAIN_AFTER).await;
+        assert_eq!(sink.asked(), asked);
+        let mut grip = hands.grab().unwrap();
+        assert!(!grip.is_refused());
+        assert!(is_quiet(&mut grip).await);
+    }
+
+    /// It has the same limits as any other call.
+    #[tokio::test]
+    async fn a_question_that_fails_ends_the_session() {
+        let panic: fn() = || panic!("on purpose");
+        let hang: fn() = || thread::sleep(INPUT_WITHIN + Duration::from_secs(1));
+        for act in [panic, hang] {
+            let sink = Moody::default();
+            *sink.0.when_asked.lock().unwrap() = Some(act);
+            let mut hands = Hands::new(Box::new(sink.clone()));
+            let mut grip = hands.grab().unwrap();
+            sink.set(true);
+            grip.apply(key(1)).unwrap();
+            assert_eq!(heard(&mut grip).await, GripNews::Refused(true));
+            assert_eq!(heard(&mut grip).await, GripNews::Failed);
         }
     }
 

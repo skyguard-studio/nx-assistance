@@ -25,3 +25,29 @@ Comprobaciones que necesitan a una persona. Ninguna está hecha hasta que se mar
 - [ ] **Relé en un servidor real, con UDP bloqueado**
   - **Qué hacer:** hace falta un servidor (VPS) y un dominio. Seguir `deploy/README.md` hasta terminar sus comprobaciones. Después, en la PC del cliente, abrir "Windows Defender Firewall con seguridad avanzada" y crear una regla de salida que bloquee todo el protocolo UDP. Con las dos PC en conexiones a internet distintas, iniciar una sesión y usarla al menos 25 minutos (se puede hacer con las dos apps, desde la Tarea 12). Al terminar, borrar la regla. El tiempo importa: los permisos del relé vencen a los 5 y a los 10 minutos si la app no los renueva.
   - **Resultado esperado:** la sesión conecta y la PC del cliente informa que pasa por el relé (`relayed == true`). La imagen y el control se pueden usar durante los 25 minutos, sin que el retraso crezca ni se corte. Una pausa breve cada 2 minutos es la renovación de los permisos; anotarla si se nota. Con la regla borrada, una sesión nueva también conecta.
+
+## Tarea 9: mouse y teclado
+
+Todas necesitan las dos apps (desde la Tarea 12) y dos PC, con una sesión en marcha y permiso de control.
+
+- [ ] **Letras y símbolos de un teclado español**
+  - **Qué hacer:** con la distribución "Español" en las dos PC, abrir el Bloc de notas en la del cliente y escribir desde la del técnico `ñ`, `Ñ`, `á`, `ü`, `¿`, `@`, `#`, `\` y `€`. Seleccionar el texto con Mayús y las flechas, copiarlo con Ctrl+C y pegarlo con Ctrl+V. Dejar apretada una letra un par de segundos.
+  - **Resultado esperado:** aparece lo mismo que si se pulsaran esas teclas en la PC del cliente, y la letra se repite hasta soltarla. Al terminar no queda ninguna tecla apretada: en la PC del cliente, un clic en un enlace lo abre como siempre.
+- [ ] **Alt+Tab y la tecla Windows**
+  - **Qué hacer:** con el visor en primer plano, pulsar Alt+Tab, la tecla Windows y Windows+E. Después hacer clic en otro programa de la PC del técnico y repetirlo.
+  - **Resultado esperado:** con el visor en primer plano actúan solo en la PC del cliente. Con otro programa delante actúan solo en la del técnico, como siempre.
+- [ ] **Teclas con un código especial**
+  - **Qué hacer:** desde la PC del técnico pulsar Impr Pant, Bloq Num, Pausa e Intro del teclado numérico. Con Bloq Num activado y desactivado, pulsar 8 y 2 del teclado numérico en el Bloc de notas.
+  - **Resultado esperado:** Impr Pant abre el recorte de pantalla (o copia la pantalla, según la configuración) en la PC del cliente. Bloq Num cambia allí el teclado numérico: con él escribe 8 y 2, y sin él mueve el cursor. Pausa no cambia Bloq Num. Intro baja de línea.
+- [ ] **Clic con otra escala de Windows**
+  - **Qué hacer:** en la PC del cliente, en Configuración, Sistema, Pantalla, poner la escala del monitor principal en 125 % y después en 150 %. En cada una, hacer clic desde la PC del técnico en botones pequeños cerca de las cuatro esquinas, arrastrar una ventana y soltarla fuera de la imagen. Llevar el mouse a los cuatro bordes. Volver a la escala original. Repetir con un segundo monitor a la izquierda del principal.
+  - **Resultado esperado:** cada clic cae donde el técnico lo ve, con un píxel de diferencia como máximo, y el mouse llega a los bordes (una barra de tareas oculta aparece). La ventana arrastrada se suelta. Con dos monitores, todo sigue ocurriendo en el principal.
+- [ ] **Botones invertidos**
+  - **Qué hacer:** en la PC del cliente, en Configuración, Bluetooth y dispositivos, Mouse, elegir "Derecho" como botón principal. Desde la del técnico, hacer clic con cada botón sobre un archivo. Volver a "Izquierdo".
+  - **Resultado esperado:** el botón principal del técnico selecciona el archivo y el otro abre el menú, igual que con los botones sin invertir.
+- [ ] **Ventana de un administrador**
+  - **Qué hacer:** en la PC del cliente, abrir el Bloc de notas con "Ejecutar como administrador". Desde la del técnico, hacer clic en esa ventana, girar la rueda sobre ella y, con ella en primer plano, escribir. Después hacer clic en otra ventana común y volver a escribir. Por último, dejar apretada Ctrl desde la PC del técnico sobre una ventana común, traer al frente la del administrador desde la del cliente, soltar Ctrl, volver a la ventana común y hacer clic fuera del visor.
+  - **Resultado esperado:** sobre la ventana del administrador no pasa nada, y el técnico ve una sola vez "Esta ventana requiere permisos de administrador". El aviso desaparece solo, en menos de medio segundo, al llevar el mouse o el primer plano a otra ventana (el que se haya usado). Al final Ctrl no queda apretada en la PC del cliente. Anotar si quedaba apretada antes de hacer clic fuera del visor: Windows no informa si soltó la tecla.
+- [ ] **Autorización de Windows y pantalla de bloqueo**
+  - **Qué hacer:** desde la PC del técnico, abrir algo con "Ejecutar como administrador". Con la ventana de autorización a la vista, mover el mouse, hacer clic y escribir. Responder "No" en la PC del cliente. Repetir con Windows+L en la PC del cliente, y volver a entrar.
+  - **Resultado esperado:** mientras dura, lo que hace el técnico no tiene efecto y ve el mismo aviso. Al volver al escritorio, el aviso desaparece solo en menos de medio segundo y el control sigue funcionando sin reiniciar la sesión.

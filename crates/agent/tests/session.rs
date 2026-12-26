@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use nx_agent::*;
+use nx_input::{InputError, InputSink, TrackedInput};
 use nx_protocol::*;
 use nx_transport::TestNet;
 use nx_trust::{Kind, TrustError};
@@ -449,6 +450,171 @@ async fn a_flood_does_not_hide_the_messages_of_the_server() {
     ends_during_a_flood(leave, EndReason::TechnicianFinished).await;
 }
 
+// --- Input that Windows refuses ----------------------------------------------
+
+/// A journal that has an effect, except when it refuses.
+#[derive(Clone, Default)]
+struct Moody {
+    journal: Journal,
+    refuses: Arc<AtomicBool>,
+}
+
+impl InputSink for Moody {
+    fn apply(&mut self, e: &InputEvent) -> Result<(), InputError> {
+        let _ = self.journal.apply(e);
+        match self.still_refuses() {
+            true => Err(InputError::Refused),
+            false => Ok(()),
+        }
+    }
+
+    fn still_refuses(&mut self) -> bool {
+        self.refuses.load(Ordering::Relaxed)
+    }
+}
+
+/// The next thing that the technician hears about its input.
+async fn next_about_input(media: &mut Media) -> bool {
+    loop {
+        if let ControlMessage::InputRefused { refused } = media.control_message().await {
+            return refused;
+        }
+    }
+}
+
+/// What it has heard about it that it did not know, giving it time to arrive.
+async fn more_about_input(media: &mut Media) -> Vec<ControlMessage> {
+    real_pause(Duration::from_millis(600)).await;
+    let mut told = media.told_so_far();
+    told.retain(|message| matches!(message, ControlMessage::InputRefused { .. }));
+    told
+}
+
+/// A session whose mouse and keyboard refuse when the test says so.
+async fn moody_session(control: bool) -> (Session, Moody) {
+    let server = RealServer::start().await;
+    let sink = Moody::default();
+    let agent = Agent::using(server.address(), sink.journal.clone(), sink.clone());
+    (Session::with(server, agent, control).await, sink)
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_technician_knows_whether_its_input_is_refused() {
+    let _frozen = freeze();
+    let (mut session, sink) = moody_session(true).await;
+    // From the start, as it knows nothing of what came before.
+    assert!(!next_about_input(&mut session.media).await);
+    for _ in 0..2 {
+        sink.refuses.store(true, Ordering::Relaxed);
+        for _ in 0..30 {
+            session.media.send("input", &KEY);
+        }
+        assert!(next_about_input(&mut session.media).await);
+        assert_eq!(more_about_input(&mut session.media).await, []);
+        // As when the person closes that window.
+        sink.refuses.store(false, Ordering::Relaxed);
+        assert!(!next_about_input(&mut session.media).await);
+        assert_eq!(more_about_input(&mut session.media).await, []);
+    }
+    session.agent.silent().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn whoever_only_looks_hears_nothing_about_input() {
+    let _frozen = freeze();
+    let (mut session, sink) = moody_session(false).await;
+    sink.refuses.store(true, Ordering::Relaxed);
+    session.media.send("input", &KEY);
+    assert_eq!(more_about_input(&mut session.media).await, []);
+}
+
+/// The technician sends as much as it can, and the screen has a lot to say.
+#[tokio::test(start_paused = true)]
+async fn a_flood_does_not_hide_that_the_input_is_refused() {
+    let _frozen = freeze();
+    let (mut session, sink) = moody_session(true).await;
+    assert!(!next_about_input(&mut session.media).await);
+    let _flood = session.media.flood();
+    let journal = session.agent.journal.clone();
+    until("the flood arrives", || journal.all().len() > 50).await;
+    for now in [true, false, true, false] {
+        sink.refuses.store(now, Ordering::Relaxed);
+        let since = Instant::now();
+        assert_eq!(next_about_input(&mut session.media).await, now);
+        let took = since.elapsed();
+        assert!(took < Duration::from_secs(1), "{took:?}");
+    }
+}
+
+/// Each session starts from nothing, with what is so then.
+#[tokio::test(start_paused = true)]
+async fn a_refusal_is_not_left_to_the_next_session() {
+    let _frozen = freeze();
+    let (mut session, sink) = moody_session(true).await;
+    sink.refuses.store(true, Ordering::Relaxed);
+    session.media.send("input", &KEY);
+    while !next_about_input(&mut session.media).await {}
+    session.technician.send(Kind::End, b"").await;
+    assert_eq!(session.agent.ended().await, EndReason::TechnicianFinished);
+    let Session { server, agent, .. } = session;
+    let mut session = Session::with(server, agent, true).await;
+    assert!(!next_about_input(&mut session.media).await);
+    session.media.send("input", &KEY);
+    assert!(next_about_input(&mut session.media).await);
+}
+
+/// With what the product uses to remember them.
+#[tokio::test(start_paused = true)]
+async fn every_ending_lifts_what_is_down_and_only_once() {
+    let _frozen = freeze();
+    let click = |down| InputEvent::MouseButton { button: 0, down };
+    let lifted = InputEvent::Key {
+        scancode: 0x1e,
+        extended: false,
+        down: false,
+    };
+    for reason in [
+        EndReason::ClientFinished,
+        EndReason::TechnicianFinished,
+        EndReason::ConnectionLost,
+        EndReason::Security,
+        EndReason::ScreenUnavailable,
+    ] {
+        let server = RealServer::start().await;
+        let sink = Moody::default();
+        let journal = sink.journal.clone();
+        let tracked = TrackedInput::new(sink);
+        let agent = Agent::using(server.address(), journal.clone(), tracked);
+        let session = Session::with(server, agent, true).await;
+        for event in [KEY, click(true)] {
+            session.media.send("input", &event);
+        }
+        until("they arrive", || journal.all().len() == 2).await;
+        let Session {
+            mut agent,
+            mut media,
+            ..
+        } = session;
+        match reason {
+            EndReason::ClientFinished => agent.ask(AgentCommand::Finish).await,
+            EndReason::TechnicianFinished => {
+                media.send("control", &ControlMessage::End { reason });
+            }
+            EndReason::ConnectionLost => media = Media::new().await,
+            EndReason::Security => media.send_raw("input", b"{}"),
+            _ => agent.screen.broken.store(true, Ordering::Relaxed),
+        }
+        let all = [KEY, click(true), click(false), lifted];
+        until("they are lifted", || journal.all().len() >= all.len()).await;
+        advance(1).await;
+        assert_eq!(agent.ended().await, reason);
+        drop(agent);
+        real_pause(Duration::from_millis(50)).await;
+        assert_eq!(journal.all(), all, "{reason:?}");
+        drop(media);
+    }
+}
+
 // --- A mouse and a keyboard that fail ----------------------------------------
 
 /// An agent whose keyboard does not return from any call until the door opens.
@@ -783,8 +949,8 @@ async fn the_screen_and_the_technician_hear_each_other() {
     let server = RealServer::start().await;
     let agent = Agent::with(server.address(), Scene::LosesAFrame, LOOPBACK);
     let mut session = Session::with(server, agent, true).await;
-    let message = session.media.control_message().await;
-    assert_eq!(message, ControlMessage::ScreenProtected(true));
+    let protected = ControlMessage::ScreenProtected(true);
+    while session.media.control_message().await != protected {}
     // After the lost one nothing can be decoded, until the technician asks.
     loop {
         let frame = session.media.frame().await;

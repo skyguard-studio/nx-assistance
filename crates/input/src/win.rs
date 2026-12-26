@@ -52,7 +52,7 @@ impl InputSink for WinInput {
         self.ready().apply(e)
     }
 
-    fn lift(&mut self, releases: &[InputEvent]) -> usize {
+    fn lift(&mut self, releases: &[InputEvent]) -> Vec<InputEvent> {
         self.ready().lift(releases)
     }
 
@@ -88,9 +88,11 @@ trait System: Send {
 
 struct Injector<S> {
     system: S,
-    /// By button: whether the main one was the right one when it went down. The
-    /// technician may change that, or press it again, before it is lifted.
-    swapped: [Option<bool>; 5],
+    /// By button: whether it is down.
+    pressed: [bool; 5],
+    /// Whether the main button was the right one when the first of those went
+    /// down. The technician may change that before they are lifted.
+    swapped: bool,
     /// Who would have got what was refused last.
     refused: Target,
 }
@@ -99,13 +101,32 @@ impl<S: System> Injector<S> {
     fn new(system: S) -> Self {
         Self {
             system,
-            swapped: [None; 5],
+            pressed: [false; 5],
+            swapped: false,
             refused: Target::Any,
         }
     }
 
     fn is_within_reach(&self, target: Target) -> bool {
         self.system.is_desktop_shown() && !self.system.is_above(target)
+    }
+
+    /// Who gets some of these, and is out of reach.
+    fn out_of_reach(&self, events: &[InputEvent]) -> Vec<Target> {
+        [Target::Pointed, Target::Front]
+            .into_iter()
+            .filter(|to| events.iter().any(|e| target(e) == *to))
+            .filter(|to| !self.is_within_reach(*to))
+            .collect()
+    }
+
+    /// Notes what a button is now.
+    fn note(&mut self, e: &InputEvent) {
+        if let InputEvent::MouseButton { button, down } = *e
+            && let Some(pressed) = self.pressed.get_mut(usize::from(button))
+        {
+            *pressed = down;
+        }
     }
 
     fn inputs(&mut self, e: &InputEvent) -> Vec<INPUT> {
@@ -115,11 +136,13 @@ impl<S: System> Injector<S> {
                 vec![movement(over(x, width), over(y, height))]
             }
             InputEvent::MouseButton { button, down } => {
-                let Some(swapped) = self.swapped.get_mut(usize::from(button)) else {
+                if usize::from(button) >= self.pressed.len() {
                     return vec![];
-                };
-                let swapped = *swapped.get_or_insert_with(|| self.system.is_swapped());
-                vec![press(button, swapped, down)]
+                }
+                if !self.pressed.contains(&true) {
+                    self.swapped = self.system.is_swapped();
+                }
+                vec![press(button, self.swapped, down)]
             }
             InputEvent::Wheel { dx, dy } => [(MOUSEEVENTF_HWHEEL, dx), (MOUSEEVENTF_WHEEL, dy)]
                 .into_iter()
@@ -140,15 +163,16 @@ impl<S: System> InputSink for Injector<S> {
     fn apply(&mut self, e: &InputEvent) -> Result<(), InputError> {
         if let InputEvent::MouseButton { down: false, .. } | InputEvent::Key { down: false, .. } = e
         {
-            return match self.lift(slice::from_ref(e)) {
-                0 => Err(InputError::Refused),
-                _ => Ok(()),
+            return match self.lift(slice::from_ref(e)).is_empty() {
+                true => Ok(()),
+                false => Err(InputError::Refused),
             };
         }
         let target = target(e);
         if self.is_within_reach(target) {
             let inputs = self.inputs(e);
             if self.system.send(&inputs) == inputs.len() {
+                self.note(e);
                 return Ok(());
             }
         }
@@ -157,25 +181,28 @@ impl<S: System> InputSink for Injector<S> {
     }
 
     /// They are sent whoever gets them, so that nothing stays down.
-    fn lift(&mut self, releases: &[InputEvent]) -> usize {
+    ///
+    /// If one is for somebody out of reach, nobody knows what Windows did with
+    /// it. That may change while they are sent, so it is looked at before and
+    /// after, and in doubt it is still down. One too many does no harm if it is
+    /// of a key. That of a button may open a menu, or go back in a browser, so
+    /// `TrackedInput` only lifts those that went down.
+    fn lift(&mut self, releases: &[InputEvent]) -> Vec<InputEvent> {
         let inputs: Vec<_> = releases.iter().flat_map(|e| self.inputs(e)).collect();
-        let lifted = self.system.send(&inputs);
-        // Then nobody knows what Windows did with those that it took, and a
-        // release too many does no harm.
-        let mut targets = releases.iter().map(target);
-        let out_of_reach = targets.find(|to| !self.is_within_reach(*to));
-        if let Some(to) = out_of_reach {
-            self.refused = to;
-            return 0;
-        }
-        for release in releases.iter().take(lifted) {
-            if let InputEvent::MouseButton { button, .. } = release
-                && let Some(swapped) = self.swapped.get_mut(usize::from(*button))
-            {
-                *swapped = None;
+        let mut dropped = self.out_of_reach(releases);
+        let taken = self.system.send(&inputs);
+        dropped.extend(self.out_of_reach(releases));
+        let mut left = vec![];
+        for (i, release) in releases.iter().enumerate() {
+            match i >= taken || dropped.contains(&target(release)) {
+                true => left.push(*release),
+                false => self.note(release),
             }
         }
-        lifted
+        if let Some(first) = left.first() {
+            self.refused = target(first);
+        }
+        left
     }
 
     fn still_refuses(&mut self) -> bool {

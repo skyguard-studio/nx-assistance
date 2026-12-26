@@ -15,8 +15,8 @@ use tracing::warn;
 
 use crate::limits::*;
 
-/// The sink of the agent. Its thread ends after this is dropped, once nothing
-/// is down.
+/// The sink of the agent. Its thread ends after this is dropped and the sink has
+/// tried once more to lift what is down.
 pub(crate) struct Hands {
     shared: Arc<Shared>,
     /// Until when to wait for the last session to be over for the sink too.
@@ -769,10 +769,13 @@ mod tests {
     async fn what_a_session_left_down_is_lifted_after_it() {
         let (hands, sink) = left_down().await;
         until(|| sink.asked() > 0);
+        let since = time::Instant::now();
         let asked = sink.asked();
-        tokio::time::sleep(4 * ASK_AGAIN_AFTER).await;
+        until(|| sink.asked() > asked + 1);
+        // It waits between two of them, however slow this PC is now.
         let times = sink.asked() - asked;
-        assert!((1..=4).contains(&times), "asked {times} times");
+        let most = since.elapsed().div_duration_f64(ASK_AGAIN_AFTER) + 1.0;
+        assert!(times as f64 <= most, "{times} times, and {most} at most");
         sink.set(false);
         until(|| sink.done() == [key(1), up(1)]);
         // Then there is nothing to ask.
@@ -899,13 +902,16 @@ mod tests {
     #[test]
     fn questions_are_not_logged() {
         let sink = Moody::default();
-        sink.set(true);
         let shared = Arc::new(Shared::default());
         shared.state().waiting.push_back(key(1));
-        shared.state().release = true;
         let (served, tracked) = (shared.clone(), TrackedInput::new(sink.clone()));
         let serve = move || logged_while(|| served.serve(Box::new(tracked)));
         let log = thread::spawn(serve);
+        until(|| sink.done() == [key(1)]);
+        sink.set(true);
+        shared.state().waiting.push_back(up(1));
+        shared.state().release = true;
+        shared.added.notify_one();
         until(|| sink.asked() > 0);
         // As `grab` does.
         shared.state().refused = false;

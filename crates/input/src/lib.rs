@@ -34,7 +34,8 @@ pub trait InputSink: Send {
     /// is still down, and does nothing if none is. It may also come from the
     /// technician, in the middle of a session.
     ///
-    /// An error only means that this event had no effect. The session goes on.
+    /// An error means that this event had no effect, and the session goes on. So
+    /// a press that is refused must leave nothing down: nobody will lift it.
     ///
     /// # How long it may take
     ///
@@ -54,10 +55,10 @@ pub trait InputSink: Send {
     fn apply(&mut self, e: &InputEvent) -> Result<(), InputError>;
 
     /// Does several releases in that order, all at once if it can. It returns
-    /// how many had an effect, from the first one: the rest are still down.
-    fn lift(&mut self, releases: &[InputEvent]) -> usize {
-        let lifted = |release: &&InputEvent| self.apply(release).is_ok();
-        releases.iter().take_while(lifted).count()
+    /// those that had no effect: they are still down.
+    fn lift(&mut self, releases: &[InputEvent]) -> Vec<InputEvent> {
+        let is_down = |release: &InputEvent| self.apply(release).is_err();
+        releases.iter().copied().filter(is_down).collect()
     }
 
     /// Whether the last event that it refused would be refused again, or what

@@ -131,10 +131,10 @@ impl InputSink for Fake {
         Ok(())
     }
 
-    fn lift(&mut self, releases: &[InputEvent]) -> usize {
+    fn lift(&mut self, releases: &[InputEvent]) -> Vec<InputEvent> {
         self.desk().lifts.push(releases.len());
-        let lifted = |release: &&InputEvent| self.apply(release).is_ok();
-        releases.iter().take_while(lifted).count()
+        let is_down = |release: &InputEvent| self.apply(release).is_err();
+        releases.iter().copied().filter(is_down).collect()
     }
 
     fn still_refuses(&mut self) -> bool {
@@ -295,9 +295,23 @@ fn a_release_that_panics_is_tried_again() {
     assert_eq!(fake.down(), 0);
 }
 
+/// Lifting it would end, somewhere else, a click that never began.
 #[test]
-fn a_refused_press_may_be_down() {
+fn a_refused_press_is_not_down() {
     let (mut input, fake) = tracked();
+    fake.will([Next::Refuses, Next::Refuses]);
+    assert_eq!(input.apply(&A), REFUSED);
+    assert_eq!(input.apply(&MAIN), REFUSED);
+    fake.heard();
+    apply(&mut input, &[up(MAIN), MOVE, InputEvent::ReleaseAll]);
+    assert_eq!(fake.heard(), [MOVE]);
+}
+
+/// Unlike the repetition of something that is really down.
+#[test]
+fn a_refused_repetition_is_still_down() {
+    let (mut input, fake) = tracked();
+    apply(&mut input, &[A, MAIN]);
     fake.will([Next::Refuses, Next::Refuses]);
     assert_eq!(input.apply(&A), REFUSED);
     assert_eq!(input.apply(&MAIN), REFUSED);
@@ -325,8 +339,9 @@ fn only_what_was_not_lifted_is_tried_again() {
     fake.will([Next::Works, Next::Refuses]);
     assert_eq!(input.apply(&InputEvent::ReleaseAll), REFUSED);
     fake.heard();
+    // Whatever its place among the others.
     drop(input);
-    assert_eq!(fake.heard(), [up(A), up(CTRL)]);
+    assert_eq!(fake.heard(), [up(A)]);
 }
 
 #[test]
@@ -404,10 +419,10 @@ fn pressing_it_again_is_to_hold_it() {
 fn a_refusal_is_not_over_while_something_is_not_lifted() {
     let (mut input, fake) = tracked();
     apply(&mut input, &[CTRL, A]);
-    fake.will([Next::Refuses, Next::Works, Next::Refuses]);
+    fake.will([Next::Refuses, Next::Refuses, Next::Works, Next::Refuses]);
     assert_eq!(input.apply(&InputEvent::ReleaseAll), REFUSED);
     fake.heard();
-    // The first part of it is lifted, and the rest is not.
+    // One of them is lifted, and the other one is not.
     assert!(input.still_refuses());
     assert_eq!(fake.heard(), [up(A), up(CTRL)]);
     assert!(!input.still_refuses());

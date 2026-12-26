@@ -61,8 +61,9 @@ impl<S: InputSink> TrackedInput<S> {
         if releases.is_empty() {
             return Ok(());
         }
-        let (lifted, left) = releases.split_at(self.sink.lift(&releases));
-        self.down.retain(|down| !lifted.contains(&down.release));
+        let left = self.sink.lift(&releases);
+        self.down
+            .retain(|down| !down.let_go || left.contains(&down.release));
         match left.is_empty() {
             true => Ok(()),
             false => Err(InputError::Refused),
@@ -112,7 +113,13 @@ impl<S: InputSink> InputSink for TrackedInput<S> {
                     let_go: false,
                 }),
             }
-            return self.sink.apply(e);
+            let result = self.sink.apply(e);
+            if result.is_err() && known.is_none() {
+                // It never went down. To lift it would be the end of a click
+                // that did not begin, maybe on another window.
+                self.down.pop();
+            }
+            return result;
         }
         if let Some(at) = known {
             self.down[at].let_go = true;

@@ -1,5 +1,7 @@
 //! Nothing here is injected: the system is of the test, or it is only asked.
 
+mod joined;
+
 use std::cell::Cell;
 use std::thread;
 
@@ -213,7 +215,7 @@ fn a_button_is_lifted_as_it_went_down() {
         assert_eq!(injector.apply(&button(0, true)), Ok(()));
         let (down, _) = injector.sent_by_mouse();
         injector.system.swapped.set(!swapped);
-        assert_eq!(injector.lift(&[button(0, false)]), 1);
+        assert_eq!(injector.lift(&[button(0, false)]), []);
         let (up, _) = injector.sent_by_mouse();
         let expected = match down {
             MOUSEEVENTF_LEFTDOWN => MOUSEEVENTF_LEFTUP,
@@ -322,12 +324,12 @@ fn everything_is_lifted_in_one_call() {
         key_event(0x1e, false, false),
         key_event(0x1d, true, false),
     ];
-    assert_eq!(injector.lift(&releases), 3);
+    assert_eq!(injector.lift(&releases), []);
     assert_eq!(injector.calls(), [3]);
     assert!(!injector.still_refuses());
     // Those that Windows did not take are still down.
     injector.system.takes = 1;
-    assert_eq!(injector.lift(&releases), 1);
+    assert_eq!(injector.lift(&releases), releases[1..]);
 }
 
 const REFUSED: Result<(), InputError> = Err(InputError::Refused);
@@ -374,18 +376,29 @@ fn what_is_for_somebody_above_is_refused() {
 }
 
 #[test]
-fn all_is_still_down_if_somebody_above_gets_a_part() {
+fn only_what_somebody_above_gets_is_still_down() {
     let releases = [button(0, false), key_event(0x1e, false, false)];
-    for above in [Target::Pointed, Target::Front] {
+    for (above, left) in [(Target::Pointed, 0), (Target::Front, 1)] {
         let mut injector = injector();
         injector.system.above = Some(above);
-        assert_eq!(injector.lift(&releases), 0);
+        assert_eq!(injector.lift(&releases), [releases[left]]);
         assert_eq!(injector.calls(), [2]);
         assert!(injector.still_refuses());
         injector.system.above = None;
         assert!(!injector.still_refuses());
-        assert_eq!(injector.lift(&releases), 2);
+        assert_eq!(injector.lift(&releases), []);
     }
+}
+
+/// It is about what is still down, and not about an older refusal.
+#[test]
+fn what_was_not_taken_can_be_tried_again() {
+    let mut injector = injector();
+    injector.system.above = Some(Target::Front);
+    assert_eq!(injector.apply(&key_event(0x1e, false, true)), REFUSED);
+    injector.system.takes = 0;
+    assert_eq!(injector.apply(&button(0, false)), REFUSED);
+    assert!(!injector.still_refuses());
 }
 
 #[test]
@@ -402,7 +415,7 @@ fn another_desktop_refuses_everything_and_releases_are_sent() {
     injector.system.shown = false;
     let releases = [button(0, false), key_event(0x1e, false, false)];
     // They may have had no effect even if Windows took them.
-    assert_eq!(injector.lift(&releases), 0);
+    assert_eq!(injector.lift(&releases), releases);
     assert_eq!(injector.apply(&releases[0]), REFUSED);
     assert_eq!(injector.calls(), [2, 1]);
     assert!(injector.still_refuses());

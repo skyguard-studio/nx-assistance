@@ -88,8 +88,9 @@ trait System: Send {
 
 struct Injector<S> {
     system: S,
-    /// By button: it went down while the main one was the right one.
-    swapped: [bool; 5],
+    /// By button: whether the main one was the right one when it went down. The
+    /// technician may change that, or press it again, before it is lifted.
+    swapped: [Option<bool>; 5],
     /// Who would have got what was refused last.
     refused: Target,
 }
@@ -98,7 +99,7 @@ impl<S: System> Injector<S> {
     fn new(system: S) -> Self {
         Self {
             system,
-            swapped: [false; 5],
+            swapped: [None; 5],
             refused: Target::Any,
         }
     }
@@ -117,11 +118,8 @@ impl<S: System> Injector<S> {
                 let Some(swapped) = self.swapped.get_mut(usize::from(button)) else {
                     return vec![];
                 };
-                // It may change before the button is lifted.
-                if down {
-                    *swapped = self.system.is_swapped();
-                }
-                vec![press(button, *swapped, down)]
+                let swapped = *swapped.get_or_insert_with(|| self.system.is_swapped());
+                vec![press(button, swapped, down)]
             }
             InputEvent::Wheel { dx, dy } => [(MOUSEEVENTF_HWHEEL, dx), (MOUSEEVENTF_WHEEL, dy)]
                 .into_iter()
@@ -169,6 +167,13 @@ impl<S: System> InputSink for Injector<S> {
         if let Some(to) = out_of_reach {
             self.refused = to;
             return 0;
+        }
+        for release in releases.iter().take(lifted) {
+            if let InputEvent::MouseButton { button, .. } = release
+                && let Some(swapped) = self.swapped.get_mut(usize::from(*button))
+            {
+                *swapped = None;
+            }
         }
         lifted
     }

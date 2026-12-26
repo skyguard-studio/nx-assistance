@@ -223,6 +223,36 @@ fn a_button_is_lifted_as_it_went_down() {
     }
 }
 
+/// Whatever comes in between: it is the first press that is down.
+#[test]
+fn a_button_pressed_again_is_still_the_same_one() {
+    let mut injector = injector();
+    let mut sent = |system: &dyn Fn(&mut Fake), event| {
+        system(&mut injector.system);
+        let result = injector.apply(&event);
+        (result, injector.sent_by_mouse().0)
+    };
+    let (press, lift) = (button(0, true), button(0, false));
+    let first = sent(&|_| {}, press);
+    assert_eq!(first, (Ok(()), MOUSEEVENTF_LEFTDOWN));
+    let again = sent(&|fake| fake.swapped.set(true), press);
+    assert_eq!(again, (Ok(()), MOUSEEVENTF_LEFTDOWN));
+    // A release without effect changes nothing.
+    let refusals: [&dyn Fn(&mut Fake); 2] = [&|fake| fake.above = Some(Target::Pointed), &|fake| {
+        fake.takes = 0
+    }];
+    for refuses in refusals {
+        assert_eq!(sent(refuses, lift), (REFUSED, MOUSEEVENTF_LEFTUP));
+        let is_over = |fake: &mut Fake| (fake.above, fake.takes) = (None, usize::MAX);
+        assert_eq!(sent(&is_over, press), (Ok(()), MOUSEEVENTF_LEFTDOWN));
+    }
+    let lifted = sent(&|_| {}, lift);
+    assert_eq!(lifted, (Ok(()), MOUSEEVENTF_LEFTUP));
+    // The next one is another press.
+    let next = sent(&|_| {}, press);
+    assert_eq!(next, (Ok(()), MOUSEEVENTF_RIGHTDOWN));
+}
+
 #[test]
 fn a_button_that_does_not_exist_is_nothing() {
     let mut injector = injector();

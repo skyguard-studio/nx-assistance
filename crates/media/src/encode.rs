@@ -163,6 +163,13 @@ impl Encoder {
         } else {
             self.run(nv12, None)
         };
+        // Of what is returned, and not of a try that nobody will get.
+        let result = result.map(|coded| {
+            coded.map(|coded| {
+                self.last = coded.outcome;
+                coded.frame
+            })
+        });
         let result = result.map_err(|e| {
             // A lost device shows up in many ways, a stalled encoder included.
             // SAFETY: no pointers involved.
@@ -202,7 +209,7 @@ impl Encoder {
     }
 
     /// Encodes it as coarse as needed to be small enough.
-    fn encode_keyframe(&mut self, frame: &Frame) -> Result<Option<EncodedFrame>, MediaError> {
+    fn encode_keyframe(&mut self, frame: &Frame) -> Result<Option<Coded>, MediaError> {
         let limit = rate::keyframe_limit(self.cfg.bitrate_bps);
         // Usually the same screen as the last time, but it may need less now.
         let mut qp = (self.keyframe_qp - 2).max(rate::SHARPEST);
@@ -244,7 +251,7 @@ impl Encoder {
         &mut self,
         frame: &Frame,
         keyframe: Option<KeyframeTry>,
-    ) -> Result<Option<EncodedFrame>, MediaError> {
+    ) -> Result<Option<Coded>, MediaError> {
         let deadline = Instant::now() + PATIENCE;
         let time = self.clock.next(frame.captured_at);
         if keyframe.is_some() {
@@ -308,17 +315,24 @@ impl Encoder {
         }
         let qp = self.layout.and_then(|layout| layout.quantizer(&units));
         let bytes = annex_b.len();
-        self.last = qp.map(|qp| Outcome { qp, bytes });
-        Ok(Some(EncodedFrame {
-            annex_b,
-            keyframe,
-            captured_at: frame.captured_at,
+        Ok(Some(Coded {
+            frame: EncodedFrame {
+                annex_b,
+                keyframe,
+                captured_at: frame.captured_at,
+            },
+            outcome: qp.map(|qp| Outcome { qp, bytes }),
         }))
     }
 }
 
-/// How an image came out.
-#[derive(Clone, Copy)]
+/// An image, and how it came out if its quantizer could be told.
+struct Coded {
+    frame: EncodedFrame,
+    outcome: Option<Outcome>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Outcome {
     /// The one that it starts with.
     qp: u32,
@@ -350,23 +364,23 @@ struct KeyframeTry {
 fn smallest_keyframe(
     limit: usize,
     qp: &mut u32,
-    mut encode: impl FnMut(u32, bool) -> Result<Option<EncodedFrame>, MediaError>,
-) -> Result<Option<EncodedFrame>, MediaError> {
-    let mut last: Option<EncodedFrame> = None;
+    mut encode: impl FnMut(u32, bool) -> Result<Option<Coded>, MediaError>,
+) -> Result<Option<Coded>, MediaError> {
+    let mut last: Option<Coded> = None;
     loop {
-        let encoded = encode(*qp, last.is_some())?;
-        let Some(encoded) = encoded.filter(|e| e.keyframe || last.is_none()) else {
+        let coded = encode(*qp, last.is_some())?;
+        let Some(coded) = coded.filter(|c| c.frame.keyframe || last.is_none()) else {
             // It refers to a try that nobody will get. The last one can still be
             // shown, and the keyframe is still wanted.
             return Ok(last);
         };
-        let size = encoded.annex_b.len();
-        let smaller = last.is_none_or(|last| size < last.annex_b.len());
-        if !encoded.keyframe || size <= limit || !smaller || *qp == rate::COARSEST {
-            return Ok(Some(encoded));
+        let size = coded.frame.annex_b.len();
+        let smaller = last.is_none_or(|last| size < last.frame.annex_b.len());
+        if !coded.frame.keyframe || size <= limit || !smaller || *qp == rate::COARSEST {
+            return Ok(Some(coded));
         }
         *qp = rate::coarser(*qp, size, limit);
-        last = Some(encoded);
+        last = Some(coded);
     }
 }
 
@@ -1030,15 +1044,22 @@ mod tests {
         let encoded = smallest_keyframe(100, &mut 26, |qp, again| {
             assert_eq!(again, !used.is_empty());
             used.push(qp);
-            Ok(
-                results[used.len() - 1].map(|(size, keyframe)| EncodedFrame {
-                    annex_b: vec![0; size],
+            Ok(results[used.len() - 1].map(|(bytes, keyframe)| Coded {
+                frame: EncodedFrame {
+                    annex_b: vec![0; bytes],
                     keyframe,
                     captured_at: Instant::now(),
-                }),
-            )
+                },
+                outcome: Some(Outcome { qp, bytes }),
+            }))
         });
-        (encoded.ok().unwrap().map(|e| e.annex_b.len()), used)
+        let size = encoded.ok().unwrap().map(|coded| {
+            // What is said of it is how that very one came out.
+            let bytes = coded.frame.annex_b.len();
+            assert_eq!(coded.outcome.map(|outcome| outcome.bytes), Some(bytes));
+            bytes
+        });
+        (size, used)
     }
 
     #[test]

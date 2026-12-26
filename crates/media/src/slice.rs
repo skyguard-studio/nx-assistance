@@ -65,7 +65,7 @@ impl Layout {
         pps.number()?;
         let weighted = pps.flag()?;
         pps.fixed(2)?;
-        let first_quantizer = 26 + pps.signed()?;
+        let first_quantizer = pps.signed()?.checked_add(26)?;
         // The other quantizer, the one of the colour, and two flags.
         pps.signed()?;
         pps.signed()?;
@@ -149,7 +149,7 @@ impl Layout {
         if self.cabac && !intra {
             bits.number()?;
         }
-        let quantizer = self.first_quantizer + bits.signed()?;
+        let quantizer = self.first_quantizer.checked_add(bits.signed()?)?;
         u32::try_from(quantizer).ok().filter(|qp| *qp <= 51)
     }
 }
@@ -237,7 +237,7 @@ mod tests {
             self.fixed(bits, 0).fixed(bits + 1, value + 1)
         }
 
-        fn signed(self, value: i32) -> Self {
+        fn signed(self, value: i64) -> Self {
             let number = if value > 0 { 2 * value - 1 } else { -2 * value };
             self.number(number as u32)
         }
@@ -276,7 +276,7 @@ mod tests {
         pen.fixed(1, whole_frames).unit(0x67)
     }
 
-    fn pps(cabac: u32, weighted: u32, quantizer: i32, redundant: u32) -> (u8, Vec<u8>) {
+    fn pps(cabac: u32, weighted: u32, quantizer: i64, redundant: u32) -> (u8, Vec<u8>) {
         let pen = Pen::default()
             .number(0)
             .number(0)
@@ -297,7 +297,7 @@ mod tests {
     }
 
     /// A slice as the hardware writes it, without order.
-    fn hardware_slice(delta: i32) -> (u8, Vec<u8>) {
+    fn hardware_slice(delta: i64) -> (u8, Vec<u8>) {
         let pen = Pen::default().number(0).number(5).number(0).fixed(8, 200);
         pen.fixed(2, 0).fixed(1, 0).signed(delta).unit(0x41)
     }
@@ -369,6 +369,13 @@ mod tests {
         let (kind, whole) = hardware_slice(0);
         for length in 0..7 {
             assert_eq!(plain.quantizer(&[(kind, &whole[..length])]), None);
+        }
+        // The largest number that can be written, at both ends.
+        let most = i64::from(i32::MAX);
+        assert_eq!(layout(sps(66, 2, 1), pps(0, 0, 26 + most, 0)), None);
+        for (first, delta) in [(most, most), (26 - most, -most)] {
+            let far = layout(sps(66, 2, 1), pps(0, 0, first, 0)).unwrap();
+            assert_eq!(far.quantizer(&borrowed(&[hardware_slice(delta)])), None);
         }
         assert_eq!(Layout::read(&[]), None);
         assert_eq!(plain.quantizer(&[(1, &[0; 200])]), None);

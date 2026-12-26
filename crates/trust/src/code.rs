@@ -9,7 +9,6 @@ const ID_DIGITS: usize = 4;
 const SECRET_DIGITS: usize = 8;
 const SECRETS: u32 = 100_000_000;
 
-const LIFETIME: Duration = Duration::from_secs(10 * 60);
 const MAX_ATTEMPTS: u8 = 3;
 
 /// Why a code cannot be used. It never quotes the code.
@@ -160,6 +159,9 @@ pub struct CodeGuard {
 }
 
 impl CodeGuard {
+    /// How long after its creation a code serves to begin an attempt.
+    pub const LIFETIME: Duration = Duration::from_secs(10 * 60);
+
     pub fn new(now: Instant) -> Self {
         Self {
             created: now,
@@ -168,29 +170,44 @@ impl CodeGuard {
         }
     }
 
-    /// Counts an attempt when it begins, so that abandoning it is not free.
+    /// Whether another attempt could begin now. It counts nothing.
     ///
     /// When several errors apply, it gives the first of `Used`,
     /// `TooManyAttempts` and `Expired`: that someone tried wrong codes must not
-    /// be hidden by the passing of time. An attempt that began in time may end
-    /// after the code expires.
-    pub fn begin_attempt(&mut self, now: Instant) -> Result<(), CodeError> {
+    /// be hidden by the passing of time.
+    pub fn check(&self, now: Instant) -> Result<(), CodeError> {
         if self.used {
             return Err(CodeError::Used);
         }
         if self.attempts >= MAX_ATTEMPTS {
             return Err(CodeError::TooManyAttempts);
         }
-        if now.saturating_duration_since(self.created) >= LIFETIME {
+        if now.saturating_duration_since(self.created) >= Self::LIFETIME {
             return Err(CodeError::Expired);
         }
+        Ok(())
+    }
+
+    /// Counts an attempt when it begins, so that abandoning it is not free. It
+    /// fails as [`check`](Self::check) says.
+    ///
+    /// An attempt that began in time may end after the code expires.
+    pub fn begin_attempt(&mut self, now: Instant) -> Result<(), CodeError> {
+        self.check(now)?;
         self.attempts += 1;
         Ok(())
     }
 
     /// The technician proved to know the code, which no longer serves.
-    pub fn succeeded(&mut self) {
+    ///
+    /// It fails with `Used` the second time: of two negotiations of one code,
+    /// the one that gets the error must be dropped.
+    pub fn succeeded(&mut self) -> Result<(), CodeError> {
+        if self.used {
+            return Err(CodeError::Used);
+        }
         self.used = true;
+        Ok(())
     }
 }
 

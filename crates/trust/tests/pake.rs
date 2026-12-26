@@ -222,30 +222,52 @@ fn two_ends_with_the_same_role_do_not_connect() {
     assert_eq!(a.finish(&from_b).unwrap_err(), TrustError::InvalidMessage);
 }
 
+/// Alters the message that `victim` receives, and tells how it ends for the
+/// victim when the other end sends its first sealed message.
+fn attempt_with_altered_pake(
+    victim: Role,
+    change: &dyn Fn(&mut Vec<u8>),
+) -> Result<(Kind, Vec<u8>), TrustError> {
+    let (host, mut from_host) = Handshake::start(Role::Host, &code(CODE));
+    let (tech, mut from_tech) = Handshake::start(Role::Technician, &code(CODE));
+    match victim {
+        Role::Host => {
+            change(&mut from_tech);
+            let mut tech = tech.finish(&from_host)?;
+            let offer = tech.seal(Kind::Offer, OFFER)?;
+            host.finish(&from_tech)?.open(&offer)
+        }
+        Role::Technician => {
+            let mut host = host.finish(&from_tech)?;
+            change(&mut from_host);
+            let mut tech = tech.finish(&from_host)?;
+            // The host seals nothing until this opens, so an error here means
+            // that the technician never gets an answer.
+            host.open(&tech.seal(Kind::Offer, OFFER)?)?;
+            tech.open(&host.seal(Kind::Answer, ANSWER)?)
+        }
+    }
+}
+
 #[test]
 fn altered_pake_messages_never_give_a_working_channel() {
-    let attempt = |change: &dyn Fn(&mut Vec<u8>)| {
-        let (host, from_host) = Handshake::start(Role::Host, &code(CODE));
-        let (tech, mut from_tech) = Handshake::start(Role::Technician, &code(CODE));
-        change(&mut from_tech);
-        let mut tech = tech.finish(&from_host).unwrap();
-        let offer = tech.seal(Kind::Offer, OFFER).unwrap();
-        host.finish(&from_tech)
-            .and_then(|mut host| host.open(&offer))
-    };
-    assert!(attempt(&|_| ()).is_ok());
-
     let invalid = Err(TrustError::InvalidMessage);
-    assert_eq!(attempt(&|m| m.clear()), invalid);
-    assert_eq!(attempt(&|m| m.truncate(32)), invalid);
-    assert_eq!(attempt(&|m| m.push(0)), invalid);
-    // Small values of y, which include points of low order.
-    for y in 0..4 {
-        assert_eq!(attempt(&|m| (m[1..].fill(0), m[1] = y).1), invalid);
-    }
-    for i in 0..33 {
-        for bit in [0, 7] {
-            assert_eq!(attempt(&|m| m[i] ^= 1 << bit), invalid, "byte {i}");
+    for victim in [Role::Host, Role::Technician] {
+        let attempt = |change: &dyn Fn(&mut Vec<u8>)| attempt_with_altered_pake(victim, change);
+        assert!(attempt(&|_| ()).is_ok(), "{victim:?}");
+
+        assert_eq!(attempt(&|m| m.clear()), invalid);
+        assert_eq!(attempt(&|m| m.truncate(32)), invalid);
+        assert_eq!(attempt(&|m| m.push(0)), invalid);
+        // Small values of y, which include points of low order.
+        for y in 0..4 {
+            assert_eq!(attempt(&|m| (m[1..].fill(0), m[1] = y).1), invalid);
+        }
+        for i in 0..33 {
+            for bit in [0, 7] {
+                let altered = attempt(&|m| m[i] ^= 1 << bit);
+                assert_eq!(altered, invalid, "{victim:?}, byte {i}");
+            }
         }
     }
 }

@@ -136,8 +136,38 @@ fn code_is_single_use() {
     let now = Instant::now();
     let mut guard = CodeGuard::new(now);
     guard.begin_attempt(now).unwrap();
-    guard.succeeded();
+    assert_eq!(guard.succeeded(), Ok(()));
     assert_eq!(guard.begin_attempt(now), Err(CodeError::Used));
+}
+
+/// Two negotiations of one code may be open at once, but only one wins.
+#[test]
+fn only_one_negotiation_can_succeed() {
+    let now = Instant::now();
+    let mut guard = CodeGuard::new(now);
+    guard.begin_attempt(now).unwrap();
+    guard.begin_attempt(now).unwrap();
+    assert_eq!(guard.succeeded(), Ok(()));
+    for _ in 0..2 {
+        assert_eq!(guard.succeeded(), Err(CodeError::Used));
+    }
+}
+
+#[test]
+fn checking_says_what_an_attempt_would_and_counts_none() {
+    let start = Instant::now();
+    let late = start + CodeGuard::LIFETIME;
+    let mut guard = CodeGuard::new(start);
+    for _ in 0..10 {
+        assert_eq!(guard.check(start), Ok(()));
+        assert_eq!(guard.check(late), Err(CodeError::Expired));
+    }
+    for _ in 0..3 {
+        guard.begin_attempt(start).unwrap();
+    }
+    assert_eq!(guard.check(late), Err(CodeError::TooManyAttempts));
+    guard.succeeded().unwrap();
+    assert_eq!(guard.check(late), Err(CodeError::Used));
 }
 
 #[test]
@@ -149,7 +179,7 @@ fn guard_reports_used_then_attempts_then_expired() {
         guard.begin_attempt(start).unwrap();
     }
     assert_eq!(guard.begin_attempt(late), Err(CodeError::TooManyAttempts));
-    guard.succeeded();
+    guard.succeeded().unwrap();
     assert_eq!(guard.begin_attempt(late), Err(CodeError::Used));
 }
 

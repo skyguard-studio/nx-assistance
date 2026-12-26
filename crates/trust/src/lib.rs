@@ -25,15 +25,20 @@
 //! # What callers must do
 //!
 //! - Host: call [`CodeGuard::begin_attempt`] before each [`Handshake::start`],
-//!   and [`CodeGuard::succeeded`] as soon as a first message opens. Then drop
-//!   any other handshake or channel of the same code.
+//!   and [`CodeGuard::succeeded`] as soon as a first message opens and is an
+//!   [`Offer`](Kind::Offer). If it fails, another negotiation won: drop this
+//!   one. If not, drop any other handshake or channel of the same code.
 //! - Technician: never repeat a handshake without the user typing the code
 //!   again. A false Host tests one guess per handshake, and nobody else counts
 //!   those attempts.
 //! - Both: end the connection on any [`TrustError`] of `finish` or `open`.
 //!   Limit the size of a message before it gets here, as `nx-protocol` does.
+//! - Both: check the [`Kind`] of every message that opens. The channel proves who
+//!   sent it, not that it is the one expected now.
 //! - Both: a message that is dropped is not reported. Do not wait forever, and
-//!   do not take silence as an answer.
+//!   do not take silence as an answer. A negotiation that is pending, until its
+//!   first message opens, needs a limit of seconds: meanwhile it keeps out
+//!   whoever has the right code.
 //!
 //! The code proves who was told it, not a name. A technician's name that comes
 //! from the server is not proven by anything here.

@@ -40,6 +40,14 @@ const ADMINISTRATOR: View = View {
     is_front_above: true,
     ..NORMAL
 };
+const ADMINISTRATOR_POINTED: View = View {
+    is_pointed_above: true,
+    ..NORMAL
+};
+const ADMINISTRATOR_IN_FRONT: View = View {
+    is_front_above: true,
+    ..NORMAL
+};
 /// Windows asks for an authorization.
 const PROMPT: View = View {
     is_desktop_shown: false,
@@ -240,10 +248,7 @@ fn what_was_lifted_is_not_lifted_again_with_the_rest() {
         assert_eq!(input.apply(&event), Ok(()));
     }
     // The button reaches its window, and the key does not.
-    fake.shows(View {
-        is_front_above: true,
-        ..NORMAL
-    });
+    fake.shows(ADMINISTRATOR_IN_FRONT);
     assert_eq!(input.apply(&InputEvent::ReleaseAll), REFUSED);
     assert_eq!((fake.down(), fake.pc().releases), (1, 2));
     assert_eq!(input.apply(&MOVE), Ok(()));
@@ -252,6 +257,66 @@ fn what_was_lifted_is_not_lifted_again_with_the_rest() {
     assert!(!input.still_refuses());
     assert_eq!((fake.down(), fake.pc().releases), (0, 4));
     assert_eq!(fake.pc().alone, []);
+}
+
+/// A button and a key are let go of on the administrator's window, and then the
+/// person goes to `then`, where only one of them can be lifted.
+fn assert_only_this_one_is_left(then: View, left: INPUT_TYPE) {
+    let both = [button(2, true), CTRL];
+    // Whichever is the first one to be refused.
+    for presses in [both, [both[1], both[0]]] {
+        let (mut input, fake) = tracked();
+        for event in presses {
+            assert_eq!(input.apply(&event), Ok(()));
+        }
+        fake.shows(ADMINISTRATOR);
+        assert_eq!(input.apply(&InputEvent::ReleaseAll), REFUSED);
+        assert_eq!(fake.down(), 2);
+        fake.shows(then);
+        // The other one goes on being refused, and the technician hears so.
+        assert!(input.still_refuses());
+        let kinds = |pc: &Pc| pc.down.iter().map(|part| part.0).collect::<Vec<_>>();
+        assert_eq!(kinds(&fake.pc()), [left.0], "{presses:?}");
+        // Nothing is sent again where it could not have an effect.
+        let releases = fake.pc().releases;
+        assert!(input.still_refuses());
+        assert_eq!(fake.pc().releases, releases);
+        fake.shows(NORMAL);
+        assert!(!input.still_refuses());
+        assert_eq!(fake.down(), 0);
+        assert_eq!(fake.pc().alone, []);
+    }
+}
+
+#[test]
+fn a_key_is_lifted_with_the_pointer_still_over_the_administrators_window() {
+    assert_only_this_one_is_left(ADMINISTRATOR_POINTED, INPUT_MOUSE);
+}
+
+#[test]
+fn a_button_is_lifted_with_the_administrators_window_still_in_front() {
+    assert_only_this_one_is_left(ADMINISTRATOR_IN_FRONT, INPUT_KEYBOARD);
+}
+
+/// Whatever is refused after it, the technician hears of that too.
+#[test]
+fn what_is_refused_later_does_not_hide_what_has_to_be_lifted() {
+    for (down, later, then) in [
+        (button(2, true), CTRL, ADMINISTRATOR_IN_FRONT),
+        (CTRL, button(2, true), ADMINISTRATOR_POINTED),
+    ] {
+        let (mut input, fake) = tracked();
+        assert_eq!(input.apply(&down), Ok(()));
+        fake.shows(ADMINISTRATOR);
+        assert_eq!(input.apply(&InputEvent::ReleaseAll), REFUSED);
+        assert_eq!(input.apply(&later), REFUSED);
+        assert_eq!(fake.down(), 1);
+        fake.shows(then);
+        assert!(input.still_refuses(), "{later:?} would be refused again");
+        assert_eq!(fake.down(), 0, "{down:?}");
+        fake.shows(NORMAL);
+        assert!(!input.still_refuses());
+    }
 }
 
 /// Otherwise both could be the same one for Windows.
@@ -330,6 +395,7 @@ proptest! {
         steps in prop::collection::vec(any_step(), 0..40),
         drops in any::<bool>(),
         by_one in any::<bool>(),
+        later in prop::collection::vec(any_view(), 0..3),
     ) {
         let (mut input, fake) = tracked();
         fake.pc().drops = drops;
@@ -356,9 +422,14 @@ proptest! {
         } else {
             let _ = input.apply(&InputEvent::ReleaseAll);
         }
-        {
-            let mut pc = fake.pc();
-            (pc.view, pc.turns, pc.takes) = (NORMAL, None, usize::MAX);
+        (fake.pc().turns, fake.pc().takes) = (None, usize::MAX);
+        // One question is enough for what is within reach, whatever else is not.
+        for view in later.into_iter().chain([NORMAL]) {
+            fake.shows(view);
+            let refuses = input.still_refuses();
+            let down = fake.pc().down.clone();
+            prop_assert!(!down.iter().any(|part| view.reaches(*part)), "{view:?}: {down:?}");
+            prop_assert!(refuses || down.is_empty());
         }
         prop_assert!(!input.still_refuses());
         prop_assert_eq!(&fake.pc().down, &BTreeSet::new());

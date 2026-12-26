@@ -61,9 +61,9 @@ pub trait InputSink: Send {
         releases.iter().copied().filter(is_down).collect()
     }
 
-    /// Whether the last event that it refused would be refused again, or what
-    /// had to be lifted could not be yet. This is the time to try, as nobody
-    /// may send anything else.
+    /// Whether something that it refused would be refused again, or what had to
+    /// be lifted could not be yet. This is the time to try, as nobody may send
+    /// anything else.
     ///
     /// After a refusal it is asked several times per second until it says
     /// `false`, which is how the technician hears that it is over. If what is

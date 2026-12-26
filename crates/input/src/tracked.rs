@@ -130,7 +130,9 @@ impl<S: InputSink> InputSink for TrackedInput<S> {
     }
 
     fn still_refuses(&mut self) -> bool {
-        self.sink.still_refuses() || self.lift_let_go().is_err()
+        // Of several windows that refused, one may not do it any more. What was
+        // for that one is lifted, and then the others count.
+        self.sink.still_refuses() || self.lift_let_go().is_err() || self.sink.still_refuses()
     }
 }
 

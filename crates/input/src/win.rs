@@ -93,8 +93,8 @@ struct Injector<S> {
     /// Whether the main button was the right one when the first of those went
     /// down. The technician may change that before they are lifted.
     swapped: bool,
-    /// Who would have got what was refused last.
-    refused: Target,
+    /// Who would have got what was refused, until they are within reach again.
+    refused: Vec<Target>,
 }
 
 impl<S: System> Injector<S> {
@@ -103,7 +103,7 @@ impl<S: System> Injector<S> {
             system,
             pressed: [false; 5],
             swapped: false,
-            refused: Target::Any,
+            refused: Vec::new(),
         }
     }
 
@@ -118,6 +118,12 @@ impl<S: System> Injector<S> {
             .filter(|to| events.iter().any(|e| target(e) == *to))
             .filter(|to| !self.is_within_reach(*to))
             .collect()
+    }
+
+    fn note_refusal(&mut self, target: Target) {
+        if !self.refused.contains(&target) {
+            self.refused.push(target);
+        }
     }
 
     /// Notes what a button is now.
@@ -176,7 +182,7 @@ impl<S: System> InputSink for Injector<S> {
                 return Ok(());
             }
         }
-        self.refused = target;
+        self.note_refusal(target);
         Err(InputError::Refused)
     }
 
@@ -194,19 +200,24 @@ impl<S: System> InputSink for Injector<S> {
         dropped.extend(self.out_of_reach(releases));
         let mut left = vec![];
         for (i, release) in releases.iter().enumerate() {
-            match i >= taken || dropped.contains(&target(release)) {
-                true => left.push(*release),
-                false => self.note(release),
+            if i >= taken || dropped.contains(&target(release)) {
+                left.push(*release);
+                self.note_refusal(target(release));
+            } else {
+                self.note(release);
             }
-        }
-        if let Some(first) = left.first() {
-            self.refused = target(first);
         }
         left
     }
 
+    /// `false` as soon as one of those that refused is within reach: maybe there
+    /// is something to lift there. The next time it is only about the others.
     fn still_refuses(&mut self) -> bool {
-        !self.is_within_reach(self.refused)
+        let mut refused = std::mem::take(&mut self.refused);
+        let before = refused.len();
+        refused.retain(|to| !self.is_within_reach(*to));
+        self.refused = refused;
+        before > 0 && self.refused.len() == before
     }
 }
 

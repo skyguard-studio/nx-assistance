@@ -395,6 +395,23 @@ mod tests {
         assert!(!fails_within(&mut grip, 10 * INPUT_WITHIN).await);
     }
 
+    /// Nothing else happens in the session that could wake it.
+    #[tokio::test(start_paused = true)]
+    async fn a_call_that_begins_later_is_noticed() {
+        let (mut hands, strings) = puppet();
+        let shared = hands.shared.clone();
+        let mut grip = hands.grab().unwrap();
+        let begin = async {
+            tokio::task::yield_now().await;
+            shared.state().waiting.push_back(key(1));
+            shared.added.notify_one();
+            strings.call();
+        };
+        let failed = fails_within(&mut grip, 2 * INPUT_WITHIN);
+        let ((), failed) = tokio::join!(begin, failed);
+        assert!(failed);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_session_leaves_nothing_to_the_next() {
         let (mut hands, strings) = puppet();
@@ -417,7 +434,9 @@ mod tests {
 
         strings.order(Order::Return);
         until(|| hands.grab().is_ok());
-        // Not even a session without events is an exception.
+        // Not even a session without events is an exception, nor the moment
+        // before the thread wakes up.
+        assert!(hands.grab().is_err(), "still at work for the last one");
         assert_eq!(strings.call(), InputEvent::ReleaseAll);
     }
 

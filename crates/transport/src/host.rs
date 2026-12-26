@@ -792,6 +792,8 @@ async fn wait_until(deadline: Instant) {
 
 #[cfg(test)]
 mod tests {
+    use str0m::error::DtlsError;
+
     use super::*;
 
     fn data(channel: Channel, byte: u8) -> HostEvent {
@@ -856,6 +858,22 @@ mod tests {
             let last = events.queue.pop_back();
             assert_eq!(last, Some(HostEvent::Disconnected(ending)));
         }
+    }
+
+    #[test]
+    fn only_the_check_of_the_key_is_about_the_key() {
+        let ending = |error: RtcError| Finished::from(error).0;
+        let failure = || std::io::Error::other("on purpose");
+        let mismatch = RtcError::RemoteSdp("remote fingerprint no match".into());
+        assert_eq!(ending(mismatch), Ending::WrongKey);
+        for other in [
+            RtcError::Dtls(DtlsError::Io(failure())),
+            RtcError::Io(failure()),
+            RtcError::WriteWithoutPoll,
+        ] {
+            assert_eq!(ending(other), Ending::Lost);
+        }
+        assert_eq!(Finished::from(Overflow).0, Ending::Lost);
     }
 
     #[test]

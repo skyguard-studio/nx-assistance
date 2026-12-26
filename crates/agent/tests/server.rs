@@ -73,7 +73,7 @@ async fn server_swapping_sdp_ends_with_security() {
 
     // In the offer: it is one attempt less, and the person sees nothing.
     let (mut agent, mut wire, code) = waiting(&server).await;
-    let media = Media::new().await;
+    let mut media = Media::new().await;
     for last in [false, false, true] {
         let mut channel = wire.shake(&code).await;
         let mut offer = channel.seal(Kind::Offer, media.offer.as_bytes()).unwrap();
@@ -107,6 +107,7 @@ async fn server_swapping_sdp_ends_with_security() {
     server_itself.connect(&read.sdp);
     assert_eq!(agent.ended().await, EndReason::Security);
     assert!(!server_itself.saw_anything(), "it saw the screen");
+    assert!(!media.saw_anything(), "it had refused the answer");
 
     // Anything after a valid offer: while the person decides...
     let altered = |message: &[u8]| {

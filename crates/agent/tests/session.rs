@@ -649,6 +649,13 @@ async fn the_person_hears_of_a_connection_however_short() {
         sessions.push(session);
         answers.push(answer);
     }
+    // In some of them the server has just spoken, so it is the turn of the
+    // screen, which fails before it says anything.
+    for session in &mut sessions[..3] {
+        session.agent.screen.broken.store(true, Ordering::Relaxed);
+        session.technician.wire.send(&ToServer::Leave).await;
+        session.agent.silent().await;
+    }
     for (session, answer) in sessions.iter_mut().zip(&answers) {
         session.media.connect(answer);
     }

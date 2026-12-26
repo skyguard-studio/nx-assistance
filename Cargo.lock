@@ -1998,6 +1998,7 @@ dependencies = [
 name = "latency-probe"
 version = "0.1.0"
 dependencies = [
+ "nx-agent",
  "nx-media",
  "nx-protocol",
  "nx-transport",
@@ -2366,6 +2367,9 @@ dependencies = [
  "tracing",
  "tracing-log",
  "tracing-subscriber",
+ "turn",
+ "webrtc-util",
+ "windows 0.101.0",
 ]
 
 [[package]]

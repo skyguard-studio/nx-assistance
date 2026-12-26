@@ -64,6 +64,15 @@ impl Gpu {
         &self.device
     }
 
+    /// Width and height of the primary monitor, as someone at it sees it. The
+    /// images of a `Capturer` will have it, unless it changes meanwhile.
+    pub fn monitor_size(&self) -> Result<(u32, u32), MediaError> {
+        // SAFETY: it only returns a plain structure.
+        let area = unsafe { self.output()?.GetDesc() }?.DesktopCoordinates;
+        let length = |from: i32, to: i32| (to - from).unsigned_abs();
+        Ok((length(area.left, area.right), length(area.top, area.bottom)))
+    }
+
     /// Finds the primary monitor again, since a resolution change invalidates
     /// what was known about it.
     pub(crate) fn output(&self) -> Result<IDXGIOutput, MediaError> {

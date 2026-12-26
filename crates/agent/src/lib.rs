@@ -23,10 +23,13 @@
 //! or the technician's name. Some of its libraries do write such things, so
 //! applications must use [`log_filter`].
 
+mod board;
 mod connect;
+mod director;
 mod hands;
 mod limits;
 mod live;
+mod screen;
 mod session;
 mod signal;
 mod turns;
@@ -45,6 +48,9 @@ use tracing_subscriber::filter::Targets;
 
 pub use connect::{AddressError, ServerAddress};
 pub use nx_protocol::Permissions;
+pub use screen::{Screen, Timer};
+#[cfg(feature = "test-net")]
+pub use video::Video;
 pub use video::{VideoLink, VideoSource};
 
 /// What the person asks for. Whatever makes no sense at that moment is ignored.

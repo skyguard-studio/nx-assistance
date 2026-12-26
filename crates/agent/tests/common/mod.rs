@@ -275,7 +275,13 @@ impl Wire {
 
     /// A technician arrives and exchanges its first message with the agent.
     pub async fn shake(&mut self, code: &str) -> SecureChannel {
-        self.peer_joined("Ana").await;
+        self.shake_with(code, vec![]).await
+    }
+
+    /// The same, and the server has these relays.
+    pub async fn shake_with(&mut self, code: &str, ice: Vec<IceServer>) -> SecureChannel {
+        let technician = "Ana".into();
+        self.send(&FromServer::PeerJoined { technician, ice }).await;
         let from_agent = self.relayed_by_agent().await;
         let (handshake, message) = Handshake::start(Role::Technician, &parse(code));
         self.relay_to_agent(&message).await;
@@ -422,8 +428,25 @@ pub enum Scene {
     Panics,
     /// It loses a frame, and a keyframe comes only if somebody asks.
     LosesAFrame,
+    /// For a moment it changes the cursor all the time, and more is told than
+    /// can be sent. Then it says how everything stays.
+    ChangesTheCursor,
     /// It does not return when the session is over.
     Hangs,
+}
+
+pub const LAST_SHAPE: u32 = 1_000_000;
+
+/// The largest there is.
+fn cursor_shape(id: u32) -> ControlMessage {
+    ControlMessage::CursorShape {
+        id,
+        w: 48,
+        h: 48,
+        hot_x: 0,
+        hot_y: 0,
+        rgba: vec![id as u8; 48 * 48 * 4],
+    }
 }
 
 pub struct FakeScreen {
@@ -433,6 +456,8 @@ pub struct FakeScreen {
     pub bandwidth: AtomicU32,
     /// It fails as soon as this is set.
     pub broken: AtomicBool,
+    /// It said how the cursor stays.
+    pub calm: AtomicBool,
 }
 
 impl FakeScreen {
@@ -475,6 +500,25 @@ impl FakeScreen {
             if index == 0 {
                 link.tell(ControlMessage::ScreenProtected(true));
             }
+            if index == 20 && self.scene == Scene::ChangesTheCursor {
+                let since = Instant::now();
+                for id in (1..LAST_SHAPE).cycle() {
+                    link.tell(cursor_shape(id));
+                    if since.elapsed() > Duration::from_millis(1_500) {
+                        break;
+                    }
+                }
+                link.tell(cursor_shape(LAST_SHAPE));
+                link.tell(ControlMessage::ScreenProtected(false));
+                self.calm.store(true, Ordering::Relaxed);
+            }
+            if index % 20 == 19 {
+                link.tell(ControlMessage::Stats {
+                    fps: 60,
+                    hardware: false,
+                    relayed: link.relayed(),
+                });
+            }
             if index == 10 && self.scene == Scene::LosesAFrame {
                 index += 1;
             }
@@ -494,11 +538,11 @@ impl FakeScreen {
     }
 }
 
-pub struct Agent {
+pub struct Agent<S = FakeScreen> {
     pub commands: mpsc::Sender<AgentCommand>,
     pub events: mpsc::Receiver<AgentEvent>,
     pub journal: Journal,
-    pub screen: Arc<FakeScreen>,
+    pub screen: Arc<S>,
 }
 
 impl Agent {
@@ -517,15 +561,29 @@ impl Agent {
         net: TestNet,
         react: impl FnMut(&InputEvent) + Send + 'static,
     ) -> Self {
-        let journal = Journal::default();
-        let input = Box::new(Reacting(journal.clone(), react));
-        let screen = Arc::new(FakeScreen {
+        let screen = FakeScreen {
             scene,
             runs: AtomicUsize::new(0),
             ended: AtomicUsize::new(0),
             bandwidth: AtomicU32::new(0),
             broken: AtomicBool::new(false),
-        });
+            calm: AtomicBool::new(false),
+        };
+        Self::showing(address, screen, net, react)
+    }
+}
+
+impl<S: VideoSource> Agent<S> {
+    /// One with that screen.
+    pub fn showing(
+        address: ServerAddress,
+        screen: S,
+        net: TestNet,
+        react: impl FnMut(&InputEvent) + Send + 'static,
+    ) -> Self {
+        let journal = Journal::default();
+        let input = Box::new(Reacting(journal.clone(), react));
+        let screen = Arc::new(screen);
         let config = AgentConfig::new(address, screen.clone(), input);
         let (commands, events) = spawn(config.simulated(net));
         Self {
@@ -647,6 +705,8 @@ pub async fn relayed(wire: &mut Wire) -> Vec<u8> {
 /// The WebRTC of a technician, in a thread where time is real. It vanishes
 /// without a word when this is dropped.
 pub struct Media {
+    /// Where it works.
+    pub thread: thread::JoinHandle<()>,
     pub offer: String,
     answer: Option<oneshot::Sender<String>>,
     orders: mpsc::UnboundedSender<(String, Vec<u8>)>,
@@ -668,7 +728,7 @@ impl Media {
         let (answer_tx, answer) = oneshot::channel::<String>();
         let (orders, mut orders_rx) = mpsc::unbounded_channel::<(String, Vec<u8>)>();
         let (seen_tx, seen) = mpsc::unbounded_channel();
-        thread::spawn(move || {
+        let thread = thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -698,6 +758,7 @@ impl Media {
             });
         });
         Self {
+            thread,
             offer: within(offer).await.unwrap(),
             answer: Some(answer_tx),
             orders,
@@ -730,6 +791,11 @@ impl Media {
 
     pub fn send_raw(&self, label: &str, data: &[u8]) {
         self.orders.send((label.into(), data.into())).unwrap();
+    }
+
+    /// As if this technician could not show an image.
+    pub fn request_keyframe(&self) {
+        self.send_raw(webrtc::KEYFRAME, &[]);
     }
 
     pub fn send<T: Serialize>(&self, label: &str, message: &T) {
@@ -798,6 +864,26 @@ impl Media {
         reason
     }
 
+    /// The images that arrived and nobody has looked at.
+    pub fn frames_so_far(&mut self) -> Vec<ReceivedFrame> {
+        let seen = std::iter::from_fn(|| self.seen.try_recv().ok());
+        seen.filter_map(|seen| match seen {
+            Seen::Frame(frame) => Some(frame),
+            _ => None,
+        })
+        .collect()
+    }
+
+    /// The same with the messages.
+    pub fn told_so_far(&mut self) -> Vec<ControlMessage> {
+        let seen = std::iter::from_fn(|| self.seen.try_recv().ok());
+        seen.filter_map(|seen| match seen {
+            Seen::Data(label, data) if label == "control" => decode_channel(&data).ok(),
+            _ => None,
+        })
+        .collect()
+    }
+
     /// Whether any image or message arrived so far.
     pub fn saw_anything(&mut self) -> bool {
         while let Ok(seen) = self.seen.try_recv() {
@@ -818,9 +904,9 @@ impl Drop for Flood {
 }
 
 /// A session with the real server, where images already arrive.
-pub struct Session {
+pub struct Session<S = FakeScreen> {
     pub server: RealServer,
-    pub agent: Agent,
+    pub agent: Agent<S>,
     pub technician: Technician,
     pub media: Media,
 }
@@ -831,8 +917,10 @@ impl Session {
         let agent = Agent::start(server.address());
         Self::with(server, agent, control).await
     }
+}
 
-    pub async fn with(server: RealServer, agent: Agent, control: bool) -> Self {
+impl<S: VideoSource> Session<S> {
+    pub async fn with(server: RealServer, agent: Agent<S>, control: bool) -> Self {
         let (mut session, answer) = Self::accepted(server, agent, control).await;
         session.media.connect(&answer);
         let started = session.agent.event().await;
@@ -853,7 +941,11 @@ impl Session {
     }
 
     /// Only the technician's side is missing, which needs this answer.
-    pub async fn accepted(server: RealServer, mut agent: Agent, control: bool) -> (Self, String) {
+    pub async fn accepted(
+        server: RealServer,
+        mut agent: Agent<S>,
+        control: bool,
+    ) -> (Self, String) {
         let code = agent.new_code().await;
         let mut technician = Technician::join(&server, ANA, &code).await;
         let media = Media::new().await;
@@ -874,11 +966,19 @@ impl Session {
 /// The same with a server played by the test: its wire, and the technician's
 /// channel through it.
 pub async fn session_with_fake(server: &FakeServer) -> (Agent, Wire, SecureChannel, Media) {
-    let mut agent = Agent::start(server.address());
+    session_through(server, vec![], LOOPBACK).await
+}
+
+pub async fn session_through(
+    server: &FakeServer,
+    ice: Vec<IceServer>,
+    net: TestNet,
+) -> (Agent, Wire, SecureChannel, Media) {
+    let mut agent = Agent::with(server.address(), Scene::Works, net);
     agent.ask(AgentCommand::NewCode).await;
     let mut wire = server.register("4821").await;
     let code = agent.code_shown().await;
-    let mut channel = wire.shake(&code).await;
+    let mut channel = wire.shake_with(&code, ice).await;
     let mut media = Media::new().await;
     let offer = channel.seal(Kind::Offer, media.offer.as_bytes()).unwrap();
     wire.relay_to_agent(&offer).await;

@@ -1,19 +1,17 @@
 //! These tests need the encoders of a real GPU and of Windows. Their images are
 //! synthetic, and what they encode stays in memory.
 
-use std::mem::ManuallyDrop;
+mod common;
+
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use common::{Decoder, Picture, at, document, texture};
 use nx_media::{
     Converter, EncodedFrame, Encoder, EncoderConfig, EncoderKind, Frame, Gpu, MediaError, Rotation,
 };
-use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::*;
-use windows::core::{Interface, w};
 
 const KINDS: [EncoderKind; 2] = [EncoderKind::Hardware, EncoderKind::Software];
 const HD: EncoderConfig = config(1280, 720);
@@ -41,54 +39,6 @@ fn encoder(gpu: &Gpu, cfg: EncoderConfig, kind: EncoderKind) -> Encoder {
     assert_eq!(encoder.kind(), kind);
     encoder
 }
-
-fn texture(gpu: &Gpu, width: u32, height: u32, format: DXGI_FORMAT, data: &[u8]) -> Frame {
-    let desc = D3D11_TEXTURE2D_DESC {
-        Width: width,
-        Height: height,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: format,
-        SampleDesc: DXGI_SAMPLE_DESC {
-            Count: 1,
-            Quality: 0,
-        },
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
-        ..Default::default()
-    };
-    let pitch = match format {
-        DXGI_FORMAT_NV12 => width,
-        _ => width * 4,
-    };
-    let rows = match format {
-        DXGI_FORMAT_NV12 => height * 3 / 2,
-        _ => height,
-    };
-    assert_eq!(data.len(), (pitch * rows) as usize);
-    let data = D3D11_SUBRESOURCE_DATA {
-        pSysMem: data.as_ptr().cast(),
-        SysMemPitch: pitch,
-        SysMemSlicePitch: 0,
-    };
-    let mut texture = None;
-    // SAFETY: the data has the size that the description needs.
-    unsafe {
-        gpu.device()
-            .CreateTexture2D(&desc, Some(&data), Some(&mut texture))
-    }
-    .unwrap();
-    Frame {
-        texture: texture.unwrap(),
-        width,
-        height,
-        rotation: Rotation::None,
-        captured_at: Instant::now(),
-    }
-}
-
-/// Four quadrants of different colours, given as Y, U and V.
-type Picture = [[u8; 3]; 4];
 
 /// Any two of these differ clearly in every quadrant.
 const PICTURES: [Picture; 4] = [
@@ -147,98 +97,6 @@ fn page(gpu: &Gpu, cfg: EncoderConfig, scroll: u32) -> Frame {
         *luma = if written { 40 } else { 220 };
     }
     texture(gpu, w, h, DXGI_FORMAT_NV12, &data)
-}
-
-/// A screen full of small text, as Windows draws it: the hardest thing that
-/// people often have on theirs. Also returns its brightness.
-fn document(gpu: &Gpu, cfg: EncoderConfig) -> (Frame, Vec<u8>) {
-    let (w, h) = (cfg.width as i32, cfg.height as i32);
-    let info = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w,
-            // Negative: the first row is the one at the top.
-            biHeight: -h,
-            biPlanes: 1,
-            biBitCount: 32,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let mut luma: Vec<u8>;
-    // SAFETY: Windows gives `bits` room for the size above, and it is read
-    // before releasing everything made here.
-    unsafe {
-        let dc = CreateCompatibleDC(None);
-        let mut bits = std::ptr::null_mut();
-        let bitmap = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
-        let old_bitmap = SelectObject(dc, bitmap.into());
-        let font = CreateFontW(
-            -13,
-            0,
-            0,
-            0,
-            400,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            ANTIALIASED_QUALITY,
-            0,
-            w!("Segoe UI"),
-        );
-        let old_font = SelectObject(dc, font.into());
-        let _ = PatBlt(dc, 0, 0, w, h, WHITENESS);
-        let words = [
-            "the",
-            "client",
-            "accepts",
-            "and",
-            "a",
-            "technician",
-            "sees",
-            "his",
-            "screen",
-            "with",
-            "120",
-            "files",
-            "of",
-            "Windows",
-            "(x86)",
-            "until",
-            "both",
-            "finish;",
-            "Settings",
-            "or",
-        ];
-        for row in 0..h / 17 {
-            let line: Vec<u16> = (0..60)
-                .map(|n| words[((row * 31 + n * n * 7 + n) % 20) as usize])
-                .collect::<Vec<_>>()
-                .join(" ")
-                .encode_utf16()
-                .collect();
-            let _ = TextOutW(dc, 8, row * 17, &line);
-        }
-        let _ = GdiFlush();
-        let pixels = std::slice::from_raw_parts(bits.cast::<[u8; 4]>(), (w * h) as usize);
-        // Shades of grey, within the limited range.
-        luma = pixels
-            .iter()
-            .map(|p| 16 + (u32::from(p[1]) * 219 / 255) as u8)
-            .collect();
-        SelectObject(dc, old_font);
-        SelectObject(dc, old_bitmap);
-        let _ = DeleteObject(font.into());
-        let _ = DeleteObject(bitmap.into());
-        let _ = DeleteDC(dc);
-    }
-    luma.resize((w * h * 3 / 2) as usize, 128);
-    let frame = texture(gpu, cfg.width, cfg.height, DXGI_FORMAT_NV12, &luma);
-    luma.truncate((w * h) as usize);
-    (frame, luma)
 }
 
 /// Pages that scroll without jumps when shown over and over.
@@ -302,15 +160,6 @@ fn play(encoder: &mut Encoder, images: &[Frame], bps: u32, period: usize, gated:
     [bytes * 8 / 5, count / 5]
 }
 
-/// The same image, captured at another time.
-fn at(frame: &Frame, captured_at: Instant) -> Frame {
-    Frame {
-        texture: frame.texture.clone(),
-        captured_at,
-        ..*frame
-    }
-}
-
 /// The NAL units, without their start codes.
 fn nals(annex_b: &[u8]) -> Vec<&[u8]> {
     let starts: Vec<usize> = (0..annex_b.len().saturating_sub(2))
@@ -338,147 +187,6 @@ fn assert_keyframe(frame: &EncodedFrame) {
     let position = |wanted| types.iter().position(|&t| t == wanted);
     let (sps, pps, idr) = (position(7), position(8), position(5));
     assert!(sps.is_some() && sps < pps && pps < idr, "{types:?}");
-}
-
-/// The decoder of Windows, to see what the other side would see.
-struct Decoder {
-    transform: IMFTransform,
-    size: (usize, usize),
-}
-
-impl Decoder {
-    fn new(cfg: EncoderConfig) -> Self {
-        // Media Foundation and COM stay started until the test process ends.
-        // SAFETY: plain values and interfaces that live through the calls.
-        unsafe {
-            CoIncrementMTAUsage().unwrap();
-            MFStartup(MF_VERSION, MFSTARTUP_LITE).unwrap();
-            let transform: IMFTransform =
-                CoCreateInstance(&CMSH264DecoderMFT, None, CLSCTX_INPROC_SERVER).unwrap();
-            let codec: ICodecAPI = transform.cast().unwrap();
-            codec
-                .SetValue(&CODECAPI_AVLowLatencyMode, &1u32.into())
-                .unwrap();
-            let input = MFCreateMediaType().unwrap();
-            input
-                .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
-                .unwrap();
-            input.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264).unwrap();
-            transform.SetInputType(0, &input, 0).unwrap();
-            let decoder = Self {
-                transform,
-                size: (cfg.width as usize, cfg.height as usize),
-            };
-            decoder.choose_output();
-            decoder
-        }
-    }
-
-    fn choose_output(&self) {
-        // SAFETY: interfaces that live through the calls.
-        unsafe {
-            let output = self.transform.GetOutputAvailableType(0, 0).unwrap();
-            assert_eq!(output.GetGUID(&MF_MT_SUBTYPE).unwrap(), MFVideoFormat_NV12);
-            self.transform.SetOutputType(0, &output, 0).unwrap();
-        }
-    }
-
-    fn decode(&self, frame: &EncodedFrame) -> Picture {
-        self.quadrants(&self.show(frame))
-    }
-
-    /// Fails if the image needs any later one to be shown.
-    fn show(&self, frame: &EncodedFrame) -> Shown {
-        // SAFETY: every buffer is locked while it is used and has the length
-        // that Media Foundation reports.
-        unsafe {
-            let buffer = MFCreateMemoryBuffer(frame.annex_b.len() as u32).unwrap();
-            let mut data = std::ptr::null_mut();
-            buffer.Lock(&mut data, None, None).unwrap();
-            data.copy_from_nonoverlapping(frame.annex_b.as_ptr(), frame.annex_b.len());
-            buffer.Unlock().unwrap();
-            buffer.SetCurrentLength(frame.annex_b.len() as u32).unwrap();
-            let sample = MFCreateSample().unwrap();
-            sample.AddBuffer(&buffer).unwrap();
-            self.transform.ProcessInput(0, &sample, 0).unwrap();
-            loop {
-                let info = self.transform.GetOutputStreamInfo(0).unwrap();
-                let sample = MFCreateSample().unwrap();
-                sample
-                    .AddBuffer(&MFCreateMemoryBuffer(info.cbSize).unwrap())
-                    .unwrap();
-                let mut output = [MFT_OUTPUT_DATA_BUFFER {
-                    pSample: ManuallyDrop::new(Some(sample.clone())),
-                    ..Default::default()
-                }];
-                let result = self.transform.ProcessOutput(0, &mut output, &mut 0);
-                let [output] = &mut output;
-                ManuallyDrop::drop(&mut output.pSample);
-                ManuallyDrop::drop(&mut output.pEvents);
-                match result {
-                    Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => self.choose_output(),
-                    result => {
-                        result.expect("the image cannot be shown yet");
-                        return self.copy(&sample);
-                    }
-                }
-            }
-        }
-    }
-
-    fn copy(&self, sample: &IMFSample) -> Shown {
-        // SAFETY: the buffer is locked while it is read and has the length that
-        // Media Foundation reports.
-        unsafe {
-            let format = self.transform.GetOutputCurrentType(0).unwrap();
-            // The decoded image may have padding at the right and the bottom.
-            let size = format.GetUINT64(&MF_MT_FRAME_SIZE).unwrap();
-            let rows = size as u32 as usize;
-            let buffer = sample.ConvertToContiguousBuffer().unwrap();
-            let (mut data, mut len) = (std::ptr::null_mut(), 0);
-            buffer.Lock(&mut data, None, Some(&mut len)).unwrap();
-            let bytes = std::slice::from_raw_parts(data, len as usize).to_vec();
-            buffer.Unlock().unwrap();
-            let pitch = bytes.len() / (rows * 3 / 2);
-            assert!(pitch >= self.size.0 && rows >= self.size.1);
-            Shown { bytes, pitch, rows }
-        }
-    }
-
-    fn quadrants(&self, shown: &Shown) -> Picture {
-        let (w, h) = self.size;
-        let pixel = |x: usize, y: usize| {
-            let chroma = (shown.rows + y / 2) * shown.pitch + x / 2 * 2;
-            let bytes = &shown.bytes;
-            [bytes[y * shown.pitch + x], bytes[chroma], bytes[chroma + 1]]
-        };
-        // Near the outer corners, where a wrong size or pitch shows.
-        [
-            pixel(8, 8),
-            pixel(w - 8, 8),
-            pixel(8, h - 8),
-            pixel(w - 8, h - 8),
-        ]
-    }
-
-    /// How close the brightness is to that of the original: the PSNR, in dB.
-    fn likeness(&self, shown: &Shown, original: &[u8]) -> f64 {
-        let (w, h) = self.size;
-        let rows = shown.bytes.chunks(shown.pitch).zip(original.chunks(w));
-        let error: f64 = rows
-            .take(h)
-            .flat_map(|(a, b)| a.iter().zip(b))
-            .map(|(a, b)| f64::from(a.abs_diff(*b)).powi(2))
-            .sum();
-        10.0 * (255.0 * 255.0 / (error / (w * h) as f64)).log10()
-    }
-}
-
-/// A decoded image, in NV12 and maybe with padding.
-struct Shown {
-    bytes: Vec<u8>,
-    pitch: usize,
-    rows: usize,
 }
 
 #[track_caller]
@@ -741,6 +449,63 @@ fn text_gets_sharp_after_a_keyframe() {
             assert!(first > 15.0 && last > wanted, "{kind:?}: {likeness:?}");
         }
     }
+}
+
+/// Who repeats a still image needs to know when to stop, and a small change must
+/// not look like a new screen.
+#[test]
+#[ignore = "hardware"]
+fn the_encoder_says_when_text_is_sharp() {
+    let (_turn, gpu) = primary_gpu();
+    let (still, original) = document(&gpu, FULL_HD);
+    let mut bytes = original.clone();
+    bytes.resize(bytes.len() * 3 / 2, 128);
+    // A caret in the text.
+    for row in 510..526 {
+        bytes[row * 1920 + 600..][..2].fill(16);
+    }
+    let caret = texture(&gpu, 1920, 1080, DXGI_FORMAT_NV12, &bytes);
+    // A window that covers a quarter of it.
+    for row in 200..800 {
+        bytes[row * 1920 + 300..][..900].fill(16);
+    }
+    let window = texture(&gpu, 1920, 1080, DXGI_FORMAT_NV12, &bytes);
+    for kind in KINDS {
+        let mut encoder = encoder(&gpu, FULL_HD, kind);
+        let decoder = Decoder::new(FULL_HD);
+        let mut time = Instant::now();
+        // The likeness after this image, and what the encoder says.
+        let mut show = |image: &Frame| {
+            time += Duration::from_secs(1) / 60;
+            let encoded = encoder.encode(&at(image, time), false).unwrap().unwrap();
+            let likeness = decoder.likeness(&decoder.show(&encoded), &original);
+            (likeness, encoder.is_sharp())
+        };
+        assert!(images_until_sharp(|| show(&still)) > 10, "{kind:?}");
+        for _ in 0..10 {
+            for image in [&caret, &still] {
+                let count = images_until_sharp(|| show(image));
+                // The hardware takes the chance to improve the rest too.
+                assert!(count <= 5, "{kind:?}: a caret is not a new screen");
+            }
+        }
+        show(&window);
+        assert!(images_until_sharp(|| show(&still)) > 3, "{kind:?}");
+    }
+}
+
+/// How many times `show` repeats an image that was not there until the encoder
+/// says that it is sharp. It must be true, and soon.
+fn images_until_sharp(mut show: impl FnMut() -> (f64, bool)) -> usize {
+    for count in 1..90 {
+        let (likeness, sharp) = show();
+        if sharp {
+            eprintln!("sharp after {count} images: {likeness:.0} dB");
+            assert!(likeness > 34.0);
+            return count;
+        }
+    }
+    panic!("it never gets sharp");
 }
 
 /// The encoder of Windows may ignore the bitrate for good once it is behind.

@@ -6,11 +6,10 @@ use std::thread;
 
 use nx_media::{EncodedFrame, MediaError};
 use nx_protocol::ControlMessage;
-use nx_transport::VideoSender;
-use tokio::sync::mpsc;
+use nx_transport::{TransportError, VideoSender};
 use tracing::warn;
 
-use crate::limits::MAX_VIDEO_MESSAGES;
+use crate::board::Board;
 
 /// Captures and encodes the screen.
 pub trait VideoSource: Send + Sync + 'static {
@@ -28,12 +27,12 @@ pub trait VideoSource: Send + Sync + 'static {
     fn run(&self, link: &VideoLink) -> Result<(), MediaError>;
 }
 
-/// What a source sees of its session. Only [`wait_ready`](Self::wait_ready) and
-/// [`tell`](Self::tell) may block.
+/// What a source sees of its session. Only [`wait_ready`](Self::wait_ready) may
+/// block.
 pub struct VideoLink {
     sender: VideoSender,
     requests: Arc<Requests>,
-    messages: mpsc::Sender<ControlMessage>,
+    board: Arc<Board>,
 }
 
 /// What the session asks of the source.
@@ -42,6 +41,8 @@ struct Requests {
     keyframe: AtomicBool,
     /// The last estimate, or zero if there is no new one.
     bandwidth: AtomicU32,
+    /// The connection goes through a relay.
+    relayed: AtomicBool,
     /// The session is ending, although the connection may still be open.
     stopped: AtomicBool,
     /// The source was told that there is nothing more to do.
@@ -66,11 +67,13 @@ impl VideoLink {
     }
 
     /// Tells the technician something about the screen, such as the cursor.
-    /// It waits if there are too many messages before it. Say nothing before the
-    /// first `true` of `wait_ready`: with nobody there yet, too many are lost.
+    ///
+    /// Only the last message of each kind matters: if there was another one that
+    /// has not left yet, this one takes its place. A shape of the cursor leaves
+    /// before any position, so tell it before the first one that uses it. Say
+    /// nothing before the first `true` of `wait_ready`: nobody is there yet.
     pub fn tell(&self, message: ControlMessage) {
-        // It fails if the session is over, which `wait_ready` will tell.
-        let _ = self.messages.blocking_send(message);
+        self.board.put(message);
     }
 
     /// Whether the technician needs a keyframe. On a still screen, that means
@@ -92,24 +95,37 @@ impl VideoLink {
             bps => Some(bps),
         }
     }
+
+    /// Whether the connection goes through a relay.
+    pub fn relayed(&self) -> bool {
+        self.requests.relayed.load(Ordering::Relaxed)
+    }
+}
+
+/// Also after a panic of the source.
+impl Drop for VideoLink {
+    fn drop(&mut self) {
+        self.board.finish();
+    }
 }
 
 /// The session's end of a source at work.
-pub(crate) struct Video {
+///
+/// Outside of this crate only the latency probe may have one: whoever starts it
+/// shows the screen, and in the product the person has to accept that first.
+pub struct Video {
     requests: Arc<Requests>,
-    /// What the source tells the technician. It ends when the source returns,
-    /// or panics.
-    pub messages: mpsc::Receiver<ControlMessage>,
+    board: Arc<Board>,
 }
 
 impl Video {
     pub fn start(source: Arc<dyn VideoSource>, sender: VideoSender) -> Self {
         let requests = Arc::new(Requests::default());
-        let (messages_tx, messages) = mpsc::channel(MAX_VIDEO_MESSAGES);
+        let board = Arc::new(Board::default());
         let link = VideoLink {
             sender,
             requests: requests.clone(),
-            messages: messages_tx,
+            board: board.clone(),
         };
         let started = thread::Builder::new()
             .name("nx-video".into())
@@ -118,16 +134,32 @@ impl Video {
                     warn!(%error, "the screen failed");
                 }
             });
-        // Then `messages` ends too, as the closure was dropped.
+        // Then the board is finished too, as the closure was dropped.
         if started.is_err() {
             warn!("the thread of the screen could not start");
         }
-        Self { requests, messages }
+        Self { requests, board }
+    }
+
+    /// What the source tells the technician. `None` once it has returned, or
+    /// panicked.
+    pub async fn message(&self) -> Option<ControlMessage> {
+        self.board.next().await
+    }
+
+    /// Sends one of those messages. `false` if there was no room for it: it will
+    /// be the next one again, unless there is a newer one.
+    pub(crate) fn pass_on(
+        &self,
+        message: ControlMessage,
+        way: impl FnOnce(&ControlMessage) -> Result<(), TransportError>,
+    ) -> bool {
+        self.board.send(message, way)
     }
 
     /// Resolves when the source has returned. It loses what it still says.
-    pub async fn ended(&mut self) {
-        while self.messages.recv().await.is_some() {}
+    pub async fn ended(&self) {
+        self.board.finished().await;
     }
 
     pub fn want_keyframe(&self) {
@@ -136,6 +168,10 @@ impl Video {
 
     pub fn set_bandwidth(&self, bps: u32) {
         self.requests.bandwidth.store(bps, Ordering::Relaxed);
+    }
+
+    pub fn set_relayed(&self, relayed: bool) {
+        self.requests.relayed.store(relayed, Ordering::Relaxed);
     }
 
     /// No more images, from now on.

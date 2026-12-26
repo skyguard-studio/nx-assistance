@@ -12,7 +12,7 @@ use nx_protocol::{
 use nx_transport::{Channel, Ending, HostEvent, HostPeer, TransportError};
 use nx_trust::{Kind, SecureChannel};
 use tokio::task::yield_now;
-use tokio::time::timeout;
+use tokio::time::{Instant, sleep_until, timeout};
 use tracing::{info, warn};
 
 use crate::hands::{Grip, Hands};
@@ -51,6 +51,7 @@ pub(crate) async fn run(
                 grip,
                 video: Video::start(source, peer.video_sender()),
                 video_works: true,
+                no_room_until: None,
                 peer,
                 detour,
                 technician,
@@ -189,6 +190,8 @@ struct Session<'a> {
     grip: Option<Grip<'a>>,
     video: Video,
     video_works: bool,
+    /// Until when the messages of the screen wait, as there was no room for one.
+    no_room_until: Option<Instant>,
     peer: HostPeer,
     detour: Detour,
     technician: String,
@@ -220,7 +223,7 @@ impl Session<'_> {
         self.video.stop();
         self.say_goodbye(reason).await;
         let Self {
-            mut video,
+            video,
             peer,
             detour,
             ..
@@ -243,6 +246,7 @@ impl Session<'_> {
             grip,
             video,
             video_works,
+            no_room_until,
             peer,
             detour,
             ..
@@ -254,10 +258,13 @@ impl Session<'_> {
         let direct = async { News::Direct(peer.next_event().await) };
         let detour = async { News::Detour(detour.next().await) };
         let screen = async {
-            match video_works {
-                true => News::Screen(video.messages.recv().await),
-                false => pending().await,
+            if !*video_works {
+                pending::<()>().await;
             }
+            if let Some(until) = *no_room_until {
+                sleep_until(until).await;
+            }
+            News::Screen(video.message().await)
         };
         let input = async {
             match grip {
@@ -283,9 +290,9 @@ impl Session<'_> {
             News::Direct(event) => self.hear_directly(event).await,
             News::Detour(message) => self.detour.hear(message),
             News::Screen(Some(message)) => {
-                // It fails with too many waiting, or once the connection is
-                // ending. None is worth ending for.
-                let _ = self.peer.send(Channel::Control, encode(&message));
+                let way = |message: &_| self.peer.send(Channel::Control, encode(message));
+                let sent = self.video.pass_on(message, way);
+                self.no_room_until = (!sent).then(|| Instant::now() + ROOM_AFTER);
                 Ok(())
             }
             // The connection is over, and says so right after.
@@ -301,7 +308,7 @@ impl Session<'_> {
                     && let Some(Some(event)) = self.peer.next_event().now_or_never()
                 {
                     match event {
-                        HostEvent::Connected { .. } => self.start().await?,
+                        HostEvent::Connected { relayed } => self.start(relayed).await?,
                         HostEvent::Disconnected(Ending::WrongKey) => {
                             return Err(EndReason::Security);
                         }
@@ -316,7 +323,7 @@ impl Session<'_> {
 
     async fn hear_directly(&mut self, event: Option<HostEvent>) -> Result<(), EndReason> {
         match event {
-            Some(HostEvent::Connected { .. }) => self.start().await,
+            Some(HostEvent::Connected { relayed }) => self.start(relayed).await,
             Some(HostEvent::Data(channel, data)) => self.obey(channel, &data),
             Some(HostEvent::KeyframeRequested) => {
                 self.video.want_keyframe();
@@ -332,8 +339,9 @@ impl Session<'_> {
         }
     }
 
-    async fn start(&mut self) -> Result<(), EndReason> {
+    async fn start(&mut self, relayed: bool) -> Result<(), EndReason> {
         info!(control = self.permissions.control, "started");
+        self.video.set_relayed(relayed);
         self.connected = true;
         let started = AgentEvent::Started {
             technician: self.technician.clone(),

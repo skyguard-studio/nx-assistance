@@ -44,6 +44,10 @@ pub const INPUT_WITHIN: Duration = Duration::from_secs(3);
 /// For the keys to be lifted once the session is over.
 pub const RELEASE_WITHIN: Duration = Duration::from_secs(1);
 
+/// Before trying again to tell something about the screen, after there was no
+/// room for it on the way to the technician.
+pub const ROOM_AFTER: Duration = Duration::from_millis(50);
+
 /// Longest name of a technician, in characters.
 pub const MAX_NAME: usize = 64;
 /// Commands and events that may wait between the app and the session.
@@ -54,5 +58,3 @@ pub const MAX_SIGNAL_QUEUE: usize = 16;
 /// Events that may wait for the mouse and the keyboard: some 10 s of somebody
 /// who types fast.
 pub const MAX_WAITING_INPUT: usize = 256;
-/// Messages from the video source that may wait. Then the source waits.
-pub const MAX_VIDEO_MESSAGES: usize = 64;

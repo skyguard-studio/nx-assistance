@@ -18,6 +18,7 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::core::{GUID, Interface};
 
 use crate::rate::{self, Pace};
+use crate::slice::Layout;
 use crate::{Frame, Gpu, MediaError, Rotation};
 
 /// Longest time that `encode` waits for the driver.
@@ -81,6 +82,9 @@ pub struct Encoder {
     keyframe_qp: u32,
     /// The last SPS and PPS seen.
     parameter_sets: Option<Vec<u8>>,
+    layout: Option<Layout>,
+    /// The last image, if its quantizer could be told.
+    last: Option<Outcome>,
     failed: Option<MediaError>,
     _runtime: Runtime,
 }
@@ -120,6 +124,8 @@ impl Encoder {
             keyframe_wanted: true,
             keyframe_qp: rate::SHARPEST,
             parameter_sets: None,
+            layout: None,
+            last: None,
             failed: None,
             _runtime: runtime,
         })
@@ -173,6 +179,14 @@ impl Encoder {
         // Its answer could still arrive and be taken for that of a later image.
         self.failed = result.as_ref().err().cloned();
         result
+    }
+
+    /// Whether text looks in the last image as in the original, so that encoding
+    /// the same one again would gain little. It is always `false` if the encoder
+    /// does not produce the H.264 that was asked for.
+    pub fn is_sharp(&self) -> bool {
+        let share = self.cfg.bitrate_bps / 8 / self.cfg.fps;
+        self.last.is_some_and(|last| last.is_sharp(share as usize))
     }
 
     /// Applies from the next image on.
@@ -287,14 +301,36 @@ impl Encoder {
             finish(&sample_bytes(&output)?, &mut self.parameter_sets, || {
                 self.mft.sequence_header()
             })?;
+        let units = nal_units(&annex_b);
         if keyframe {
             self.keyframe_wanted = false;
+            self.layout = Layout::read(&units);
         }
+        let qp = self.layout.and_then(|layout| layout.quantizer(&units));
+        let bytes = annex_b.len();
+        self.last = qp.map(|qp| Outcome { qp, bytes });
         Ok(Some(EncodedFrame {
             annex_b,
             keyframe,
             captured_at: frame.captured_at,
         }))
+    }
+}
+
+/// How an image came out.
+#[derive(Clone, Copy)]
+struct Outcome {
+    /// The one that it starts with.
+    qp: u32,
+    bytes: usize,
+}
+
+impl Outcome {
+    /// `share` is what the bitrate leaves for each image. The hardware starts a
+    /// new screen as sharp as the last image, and gets coarser on the way: what
+    /// takes more than its share says nothing good of how it ends.
+    fn is_sharp(self, share: usize) -> bool {
+        self.qp <= rate::SHARPEST && self.bytes <= share
     }
 }
 
@@ -972,6 +1008,18 @@ mod tests {
         assert_eq!(difference(&now, &before), 0.25);
         // There is nothing before the first image.
         assert_eq!(difference(&now, &[]), 0.0);
+    }
+
+    #[test]
+    fn sharp_images_are_fine_and_have_bytes_to_spare() {
+        for (qp, bytes, sharp) in [
+            (26, 1_000, true),
+            (10, 10, true),
+            (27, 10, false),
+            (10, 1_001, false),
+        ] {
+            assert_eq!(Outcome { qp, bytes }.is_sharp(1_000), sharp);
+        }
     }
 
     /// Encodes a keyframe of at most 100 bytes with these results, given as size

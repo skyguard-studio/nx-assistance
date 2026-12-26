@@ -1,0 +1,264 @@
+//! The real screen: the primary monitor of this PC.
+
+use std::time::{Duration, Instant};
+
+use nx_media::{
+    CaptureEvent, Capturer, Converter, EncodedFrame, Encoder, EncoderConfig, EncoderKind, Frame,
+    Gpu, MediaError,
+};
+use nx_protocol::ControlMessage;
+
+use crate::director::{self, Encoded, Line, Sight, Works};
+use crate::video::{VideoLink, VideoSource};
+
+/// The largest image, lying down. A larger monitor is reduced to it.
+const LARGEST: (u32, u32) = (1920, 1080);
+/// Images per second that the encoder is set up for.
+const FPS: u32 = 60;
+
+/// Shows the primary monitor, encoded by the graphics card if it can.
+///
+/// The process has to be aware of the scale of the monitor, which is what
+/// `nx_media::declare_dpi_awareness` is for.
+pub struct Screen<T = ()> {
+    /// The size of all images. `None` for that of the monitor, if it fits.
+    size: Option<(u32, u32)>,
+    prefer: EncoderKind,
+    timer: T,
+}
+
+/// Hears when each image goes through each stage, to measure it. In the product
+/// it is `()`, which does nothing and costs nothing.
+pub trait Timer: Send + Sync + 'static {
+    /// The next image is ready to be encoded.
+    fn encoding(&self) {}
+    /// It is ready to be sent.
+    fn encoded(&self, _frame: &EncodedFrame, _by: EncoderKind) {}
+}
+
+impl Timer for () {}
+
+impl Default for Screen {
+    fn default() -> Self {
+        Self {
+            size: None,
+            prefer: EncoderKind::Hardware,
+            timer: (),
+        }
+    }
+}
+
+#[cfg(feature = "test-net")]
+impl<T: Timer> Screen<T> {
+    /// To measure it, always in the same conditions.
+    pub fn measured(size: (u32, u32), prefer: EncoderKind, timer: T) -> Self {
+        Self {
+            size: Some(size),
+            prefer,
+            timer,
+        }
+    }
+}
+
+impl<T: Timer> VideoSource for Screen<T> {
+    fn run(&self, link: &VideoLink) -> Result<(), MediaError> {
+        let gpu = Gpu::primary()?;
+        let mut capturer = Capturer::new(&gpu)?;
+        let first_size = self.size_of(gpu.monitor_size()?);
+        let mut studio = Studio {
+            look: |patience| capturer.next(patience),
+            converter: Converter::new(&gpu)?,
+            encoder: None,
+            gpu: &gpu,
+            screen: self,
+        };
+        director::show(link, &mut studio, first_size)
+    }
+}
+
+impl<T> Screen<T> {
+    /// That of the images of a monitor with this one.
+    fn size_of(&self, monitor: (u32, u32)) -> (u32, u32) {
+        self.size.unwrap_or_else(|| fitting(monitor))
+    }
+}
+
+/// The size of a monitor, reduced if it is too large, and even on both sides, as
+/// the encoder needs.
+fn fitting((width, height): (u32, u32)) -> (u32, u32) {
+    let (long, short) = LARGEST;
+    let (max_width, max_height) = if height > width {
+        (short, long)
+    } else {
+        (long, short)
+    };
+    let scaled =
+        |side: u32, by: u32, of: u32| (u64::from(side) * u64::from(by) / u64::from(of)) as u32;
+    let size = if width <= max_width && height <= max_height {
+        (width, height)
+    } else if u64::from(width) * u64::from(max_height) > u64::from(height) * u64::from(max_width) {
+        (max_width, scaled(height, max_width, width))
+    } else {
+        (scaled(width, max_height, height), max_height)
+    };
+    let even = |side: u32| (side & !1).max(2);
+    (even(size.0), even(size.1))
+}
+
+/// What captures and encodes, on the thread of the video.
+struct Studio<'a, L, T> {
+    /// Waits for a change on the screen.
+    look: L,
+    converter: Converter,
+    encoder: Option<Encoder>,
+    gpu: &'a Gpu,
+    screen: &'a Screen<T>,
+}
+
+impl<L, T: Timer> Works for Studio<'_, L, T>
+where
+    L: FnMut(Duration) -> Result<CaptureEvent, MediaError>,
+{
+    type Image = Frame;
+
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn look(&mut self, patience: Duration) -> Result<Sight<Frame>, MediaError> {
+        Ok(match (self.look)(patience)? {
+            CaptureEvent::Frame(frame) => {
+                let (width, height) = self.screen.size_of((frame.width, frame.height));
+                Sight::Image(self.converter.convert(&frame, width, height)?)
+            }
+            CaptureEvent::Cursor(message) => Sight::Pointer(message),
+            CaptureEvent::Protected(protected) => Sight::Protected(protected),
+            // The next image tells its size too.
+            CaptureEvent::Resized { .. } | CaptureEvent::Idle => Sight::Nothing,
+        })
+    }
+
+    fn size(image: &Frame) -> (u32, u32) {
+        (image.width, image.height)
+    }
+
+    fn open(&mut self, (width, height): (u32, u32), bitrate_bps: u32) -> Result<(), MediaError> {
+        // Graphics cards limit how many exist, so let go of the old one first.
+        self.encoder = None;
+        let config = EncoderConfig {
+            width,
+            height,
+            fps: FPS,
+            bitrate_bps,
+        };
+        let encoder = Encoder::new(self.gpu, config, self.screen.prefer)?;
+        self.encoder = Some(encoder);
+        Ok(())
+    }
+
+    fn set_bitrate(&mut self, bps: u32) -> Result<(), MediaError> {
+        self.encoder
+            .as_mut()
+            .map_or(Ok(()), |encoder| encoder.set_bitrate(bps))
+    }
+
+    fn encode(
+        &mut self,
+        image: &mut Frame,
+        again: Option<Instant>,
+        keyframe: bool,
+    ) -> Result<Option<Encoded>, MediaError> {
+        let Some(encoder) = &mut self.encoder else {
+            return Ok(None);
+        };
+        if let Some(now) = again {
+            // With its old time it would look like a very late image.
+            image.captured_at = now;
+        }
+        self.screen.timer.encoding();
+        let Some(frame) = encoder.encode(image, keyframe)? else {
+            return Ok(None);
+        };
+        self.screen.timer.encoded(&frame, encoder.kind());
+        let sharp = encoder.is_sharp();
+        Ok(Some(Encoded { frame, sharp }))
+    }
+
+    fn is_hardware(&self) -> bool {
+        let kind = self.encoder.as_ref().map(Encoder::kind);
+        kind == Some(EncoderKind::Hardware)
+    }
+}
+
+impl Line for VideoLink {
+    fn wait_ready(&self) -> bool {
+        self.wait_ready()
+    }
+
+    fn send(&self, frame: EncodedFrame) {
+        self.send(frame);
+    }
+
+    fn tell(&self, message: ControlMessage) {
+        self.tell(message);
+    }
+
+    fn keyframe_wanted(&self) -> bool {
+        self.keyframe_wanted()
+    }
+
+    fn take_keyframe_request(&self) -> bool {
+        self.take_keyframe_request()
+    }
+
+    fn take_bandwidth(&self) -> Option<u32> {
+        self.take_bandwidth()
+    }
+
+    fn relayed(&self) -> bool {
+        self.relayed()
+    }
+}
+
+#[cfg(test)]
+mod hardware;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_monitors_are_reduced_to_fit() {
+        for (monitor, images) in [
+            ((1280, 720), (1280, 720)),
+            ((1920, 1080), (1920, 1080)),
+            ((1080, 1920), (1080, 1920)),
+            // Never enlarged, but always even.
+            ((800, 600), (800, 600)),
+            ((1367, 769), (1366, 768)),
+            ((1, 1), (2, 2)),
+            // Reduced with its proportions.
+            ((3840, 2160), (1920, 1080)),
+            ((2160, 3840), (1080, 1920)),
+            ((2560, 1600), (1728, 1080)),
+            ((1920, 1200), (1728, 1080)),
+            ((1600, 2560), (1080, 1728)),
+            ((3440, 1440), (1920, 802)),
+            ((1920, 1920), (1080, 1080)),
+            ((16384, 16384), (1080, 1080)),
+        ] {
+            assert_eq!(fitting(monitor), images, "{monitor:?}");
+        }
+    }
+
+    #[test]
+    fn the_probe_keeps_its_size() {
+        let screen = Screen {
+            size: Some((1920, 1080)),
+            prefer: EncoderKind::Software,
+            timer: (),
+        };
+        assert_eq!(screen.size_of((1280, 720)), (1920, 1080));
+        assert_eq!(Screen::default().size_of((1280, 720)), (1280, 720));
+    }
+}

@@ -10,6 +10,7 @@ mod encode;
 mod gpu;
 mod quality;
 mod rate;
+mod slice;
 mod slot;
 
 use std::fmt;

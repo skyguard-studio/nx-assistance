@@ -8,9 +8,11 @@ publish.workspace = true
 tauri-build.workspace = true
 
 [dependencies]
+# The simulated network, and showing the screen without asking, are for this tool
+# and the tests only.
+nx-agent = { path = "../../crates/agent", features = ["test-net"] }
 nx-media = { path = "../../crates/media" }
 nx-protocol = { path = "../../crates/protocol" }
-# The simulated network is for this tool and the tests only.
 nx-transport = { path = "../../crates/transport", features = ["test-net"] }
 serde.workspace = true
 serde_json.workspace = true

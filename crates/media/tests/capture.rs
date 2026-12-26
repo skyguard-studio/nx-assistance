@@ -242,6 +242,7 @@ fn captures_primary_monitor() {
         let before = Instant::now();
         let frame = capture_colour(&mut capturer, &window, colour);
         assert_eq!((frame.width, frame.height), physical_size());
+        assert_eq!(gpu.monitor_size(), Ok(physical_size()));
         assert!(frame.captured_at >= before && frame.captured_at <= Instant::now());
     }
 }

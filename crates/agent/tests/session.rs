@@ -2,6 +2,9 @@
 //! simulated screen.
 
 mod common;
+#[allow(dead_code)]
+#[path = "../../transport/tests/common/relay_server.rs"]
+mod relay_server;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,6 +14,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use nx_agent::*;
 use nx_protocol::*;
+use nx_transport::TestNet;
 use nx_trust::{Kind, TrustError};
 
 const KEY: InputEvent = InputEvent::Key {
@@ -745,6 +749,62 @@ async fn the_screen_and_the_technician_hear_each_other() {
         screen.bandwidth.load(Ordering::Relaxed) > 0
     })
     .await;
+}
+
+/// Otherwise the technician would see a wrong cursor, or a black image without
+/// knowing why, until the next change.
+#[tokio::test(start_paused = true)]
+async fn how_the_screen_stays_is_never_lost() {
+    let _frozen = freeze();
+    let server = RealServer::start().await;
+    // Much slower than what the screen has to say.
+    let net = TestNet {
+        rate_bps: Some(10_000_000),
+        ..LOOPBACK
+    };
+    let agent = Agent::with(server.address(), Scene::ChangesTheCursor, net);
+    let mut session = Session::with(server, agent, true).await;
+    let screen = session.agent.screen.clone();
+    until("calm", || screen.calm.load(Ordering::Relaxed)).await;
+    let is_last = |message: &ControlMessage| match message {
+        ControlMessage::CursorShape { id, .. } => *id == LAST_SHAPE,
+        _ => false,
+    };
+    // There was no room for the last shape. The session tries again later, and
+    // not all the time: its clock has not moved, so nothing else comes.
+    let mut told = session.media.told_so_far();
+    while !told.is_empty() {
+        assert!(!told.iter().any(is_last), "there was always room");
+        within(real_pause(Duration::from_millis(500))).await;
+        told = session.media.told_so_far();
+    }
+    advance(1).await;
+    while !is_last(&session.media.control_message().await) {}
+    let protected = ControlMessage::ScreenProtected(false);
+    while session.media.control_message().await != protected {}
+    session.media.still_sees().await;
+}
+
+/// Whether the connection goes through a relay, which only the session knows.
+#[tokio::test]
+async fn the_screen_knows_of_the_relay() {
+    set_alarm();
+    let relay = relay_server::Relay::start().await;
+    let server = FakeServer::start().await;
+    for relayed in [false, true] {
+        let ice = if relayed { vec![relay.ice()] } else { vec![] };
+        let net = TestNet {
+            relay_only: relayed,
+            ..LOOPBACK
+        };
+        let (_agent, _wire, _channel, mut media) = session_through(&server, ice, net).await;
+        let told = loop {
+            if let ControlMessage::Stats { relayed, .. } = media.control_message().await {
+                break relayed;
+            }
+        };
+        assert_eq!(told, relayed);
+    }
 }
 
 #[tokio::test(start_paused = true)]

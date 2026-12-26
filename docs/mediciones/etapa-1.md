@@ -26,7 +26,7 @@ Ni siquiera el último cuarto de las muestras, el mejor tramo, llega a la meta: 
 ### Equipo
 
 - AMD Ryzen 7 2700X, 16 GB, AMD Radeon RX 580 2048SP (controlador 31.0.21927.6001), Windows 11 Pro 26300, plan de energía "Equilibrado", WebView2 159.
-- Monitor a **1280 × 720 y 60 Hz**. No se cambió. La sonda amplía la imagen a 1920 × 1080 antes de codificar, porque las metas son para 1080p: codificar, enviar y decodificar cuestan lo de 1080p, pero la captura es de 720p.
+- Monitor a **1280 × 720 y 60 Hz**. No se cambió. (Puede que ese fuera el secundario: ver la Tarea 8c.) La sonda amplía la imagen a 1920 × 1080 antes de codificar, porque las metas son para 1080p: codificar, enviar y decodificar cuestan lo de 1080p, pero la captura es de 720p.
 - Era la PC de uso normal, con otros programas abiertos. La carga del procesador antes de cada ejecución fue casi siempre menor del 15 %, con picos sueltos de hasta el 22 %. Algo ajeno a la sonda cambiaba en pantalla unas 26 veces por segundo.
 
 ### Método
@@ -345,3 +345,97 @@ Porcentaje de un núcleo, en release y por 127.0.0.1. Entre paréntesis, las im�
 | Avalanchas de paquetes falsos | 97 a 100 % | 100 % |
 
 A 20 Mbps queda lejos del 25 %. Durante una avalancha ocupa un núcleo entero, igual que antes de esta tarea, y el vídeo sigue.
+
+## Tarea 8c: la pantalla real en la sesión del cliente (26 de diciembre de 2026)
+
+**Veredicto: el retraso y la fluidez no cambian más de lo que varía una ejecución de otra.** La sonda ya no tiene su propio bucle: mide el mismo que usa el producto (`nx_agent::Screen`). El p95 de `lan` es de 83 ms (meta: 100) con 57 fps (meta: 55) y el de `internet`, de 132 a 137 ms (meta: 140). Antes del cambio, en las mismas condiciones, eran 83 ms y de 127 a 137.
+
+### Condiciones
+
+- El mismo equipo de arriba, sin nadie usándolo, con el procesador casi siempre al 1 o 2 % antes de cada ejecución. Release, 200 muestras por ejecución, de a una y alternando "antes" (`dd919bf`) y "después". En las tres últimas rondas se empezó por "después".
+- **Monitor principal a 1920 × 1080 y 59,94 Hz**, y un segundo a 1280 × 720 y 60 Hz. Más arriba, el equipo de la Tarea 5 dice que el monitor estaba a 1280 × 720. Windows, consultado con `Win32_VideoController`, solo nombra el segundo, así que puede que aquella línea lo tomara por el principal. No se pudo comprobar. Aquí se midió con lo que ve la captura.
+
+### Antes y después
+
+En ms. Las cifras de `internet` y `software` dependen de cuánto guarda WebView2, que va en la última columna.
+
+| Ejecución | Clics p50 / p95 / máx. | Cualquier instante p50 / p95 / máx. | Tiempo con más de 250 ms | fps | Parada | Keyframe (KB) | Etapa de WebView2, p50 |
+|---|---|---|---|---|---|---|---|
+| `lan` antes 1 | 72,3 / 83,0 / 94,9 | 61,0 / 78,4 / 97,3 | 0 % | 57,6 | 166 | 146 | 20,9 |
+| `lan` antes 2 | 68,9 / 82,9 / 83,9 | 58,8 / 76,2 / 95,8 | 0 % | 57,1 | 95 | 143 | 18,6 |
+| `lan` antes 3 | 71,7 / 82,9 / 97,5 | 61,4 / 78,6 / 96,4 | 0 % | 57,8 | 91 | 146 | 21,9 |
+| `lan` después 1 | 69,4 / 83,0 / 91,8 | 59,0 / 77,2 / 96,0 | 0 % | 56,8 | 90 | 147 | 19,1 |
+| `lan` después 2 | 71,1 / 83,0 / 94,5 | 59,5 / 77,4 / 97,3 | 0 % | 57,0 | 92 | 145 | 20,0 |
+| `lan` después 3 | 71,0 / 82,9 / 99,5 | 59,8 / 77,5 / 96,9 | 0 % | 57,4 | 92 | 145 | 20,5 |
+| `internet` antes 1 | 117,9 / 137,1 / 139,4 | 88,9 / 105,0 / 121,7 | 0 % | 59,7 | 75 | 127 | 29,0 |
+| `internet` antes 2 | 112,9 / 126,7 / 138,7 | 81,1 / 97,5 / 117,3 | 0 % | 57,4 | 58 | 155 | 20,8 |
+| `internet` antes 3 | 113,5 / 134,4 / 138,1 | 85,4 / 102,7 / 120,7 | 0 % | 57,7 | 65 | 141 | 26,2 |
+| `internet` antes 4 | 116,5 / 136,0 / 138,0 | 87,4 / 104,7 / 127,3 | 0 % | 57,3 | 76 | 135 | 26,4 |
+| `internet` antes 5 | 117,5 / 136,7 / 138,5 | 88,1 / 105,2 / 124,7 | 0 % | 57,5 | 76 | 133 | 27,8 |
+| `internet` después 1 | 114,7 / 135,2 / 137,9 | 85,2 / 101,4 / 120,3 | 0 % | 57,7 | 78 | 136 | 24,5 |
+| `internet` después 2 | 124,8 / 137,0 / 145,4 | 92,2 / 108,2 / 123,9 | 0 % | 59,8 | 67 | 137 | 32,5 |
+| `internet` después 3 | 115,7 / 134,7 / 138,6 | 85,4 / 102,7 / 123,1 | 0 % | 57,5 | 80 | 135 | 24,3 |
+| `internet` después 4 | 119,2 / 136,9 / 138,2 | 89,0 / 105,0 / 121,8 | 0 % | 59,5 | 76 | 151 | 29,1 |
+| `internet` después 5 | 114,1 / 131,7 / 138,8 | 84,6 / 101,6 / 121,8 | 0 % | 57,7 | 65 | 134 | 24,2 |
+| `loss` antes 1 | 120,3 / 178,8 / 743,1 | 86,4 / 131,0 / 253,2 | 0,01 % | 43,1 | 125 | 54 | 21,5 |
+| `loss` antes 2 | 118,2 / 188,0 / 697,6 | 87,0 / 142,0 / 660,2 | 0,97 % | 42,2 | 124 | 54, 155 | 21,5 |
+| `loss` antes 3 | 119,1 / 189,2 / 595,4 | 85,0 / 127,8 / 343,4 | 0,24 % | 42,1 | 124 | 54 | 20,1 |
+| `loss` antes 4 | 121,5 / 246,5 / 630,6 | 89,3 / 136,0 / 348,1 | 0,21 % | 43,0 | 123 | 54 | 23,9 |
+| `loss` antes 5 | 125,4 / 213,4 / 677,5 | 91,0 / 136,4 / 263,2 | 0,08 % | 43,8 | 124 | 54 | 24,3 |
+| `loss` después 1 | 118,4 / 188,8 / 556,0 | 86,4 / 138,2 / 400,5 | 0,59 % | 42,1 | 125 | 54, 155 | 20,6 |
+| `loss` después 2 | 119,0 / 233,2 / 1361,5 | 87,2 / 146,3 / 332,3 | 0,23 % | 42,2 | 125 | 54 | 22,5 |
+| `loss` después 3 | 117,1 / 233,2 / 668,4 | 87,0 / 144,8 / 261,6 | 0,04 % | 40,7 | 126 | 54 | 20,2 |
+| `loss` después 4 | 118,1 / 171,7 / 574,7 | 86,5 / 127,6 / 341,5 | 0,21 % | 41,8 | 124 | 54 | 21,1 |
+| `loss` después 5 | 127,4 / 166,8 / 585,0 | 94,4 / 124,8 / 330,9 | 0,18 % | 47,1 | 124 | 54 | 27,8 |
+| `software` antes 1 | 63,4 / 81,7 / 83,7 | 55,3 / 72,6 / 89,9 | 0 % | 57,8 | 114 | 93 | 21,0 |
+| `software` antes 2 | 61,7 / 82,8 / 86,8 | 56,1 / 73,9 / 89,9 | 0 % | 58,0 | 117 | 93 | 22,1 |
+| `software` antes 3 | 73,1 / 93,8 / 100,1 | 64,9 / 82,4 / 100,7 | 0 % | 57,2 | 172 | 142 | 31,0 |
+| `software` antes 4 | 63,9 / 82,9 / 84,1 | 55,7 / 73,3 / 91,0 | 0 % | 57,1 | 137 | 93 | 21,4 |
+| `software` antes 5 | 65,4 / 82,4 / 100,0 | 55,9 / 73,6 / 91,0 | 0 % | 56,9 | 124 | 159 | 21,5 |
+| `software` después 1 | 64,4 / 82,9 / 83,9 | 55,9 / 73,4 / 91,4 | 0 % | 57,3 | 141 | 93 | 21,1 |
+| `software` después 2 | 73,1 / 84,3 / 100,2 | 64,0 / 81,6 / 100,7 | 0 % | 57,3 | 136 | 142 | 29,1 |
+| `software` después 3 | 72,9 / 87,3 / 99,6 | 63,7 / 81,6 / 101,7 | 0 % | 57,1 | 132 | 142 | 28,3 |
+| `software` después 4 | 62,4 / 81,5 / 83,8 | 54,3 / 72,1 / 90,3 | 0 % | 57,3 | 133 | 93 | 20,5 |
+| `software` después 5 | 72,3 / 84,0 / 99,2 | 61,8 / 79,6 / 98,0 | 0 % | 56,9 | 137 | 141 | 27,5 |
+
+Con dos rondas, `software` y `loss` parecían algo peores, así que se hicieron tres más de esos perfiles y de `internet`:
+
+- **`software` tiene dos modos, y los dos salen antes y después**: p50 de unos 62 a 65 ms, o de unos 72 a 73. Casi toda la diferencia está en la etapa de WebView2 (de 21 a 22 ms, o de 28 a 31); captura y codificación son iguales. El lento salió 1 vez de 5 antes y 3 de 5 después, que con tan pocas ejecuciones no dice nada. Suele venir con un primer keyframe de 142 KB en vez de 93, según lo que hubiera en pantalla al empezar. La Tarea 5b ya vio algo parecido con el bucle anterior.
+- **`loss`** varía mucho de una vez a otra: su p95 va de 179 a 247 ms antes y de 167 a 233 después, con medias de 203 y 199.
+- **`internet`** sale hoy de 127 a 137 ms también con el código de antes, cuando la Tarea 5b midió de 121 a 129. No es por este cambio. La causa no se buscó. Queda poco margen hasta los 140.
+
+### La pantalla quieta
+
+Una pantalla llena de texto, a 1080p y 10 Mbps, con los codificadores reales y una conexión simulada de 12,5 Mbps. Tres ejecuciones de cada uno, casi idénticas:
+
+| | Hardware | Software |
+|---|---|---|
+| Primera imagen | 17 dB, 189 KB | 22 dB, 270 KB |
+| Nítida (38 dB por hardware, 34 por software) | a los 1,17 s | a los 0,95 o 0,96 s |
+| Última imagen enviada | a los 1,17 s, con 38 dB | a los 1,17 s, con 36 dB |
+| Imágenes hasta parar | 54 | 59 |
+| **Cursor de texto que parpadea dos veces por segundo** (4 cambios) | 4,9 imágenes/s, 680 kbps | 4,0 imágenes/s, 7 kbps |
+
+Por hardware, cada cambio cuesta unos 21 KB de media aunque sean 32 píxeles. Es probable que el codificador de AMD gaste en el resto de la imagen los bits que le sobran, pero no se comprobó.
+
+En una sesión entera, con el servidor y un técnico de prueba por 127.0.0.1 y una ventana propia con texto sobre toda la pantalla, la última imagen llegó de 1,7 a 2,4 s después de conectar (cuatro veces). Tarda más porque empieza a 3,2 Mbps y no a 10.
+
+### Procesador del lado del cliente
+
+Porcentaje de un núcleo, de los 16 que tiene, en cinco ejecuciones de 8 s, salvo la última fila, que tiene dos. Incluye captura, codificación, conexión, sesión y servidor de prueba. No incluye al técnico ni a lo que pinta la ventana.
+
+| Pantalla | Procesador | Imágenes por segundo | Mbps |
+|---|---|---|---|
+| Quieta, ya nítida | 5,1 / 7,8 / 7,0 / 6,8 / 6,6 % | 0 | 0 |
+| Película con ruido a 30 por segundo, en el 44 % de la pantalla | 19,9 / 16,8 / 18,9 / 18,2 / 18,7 % | 28,5 a 28,6 | 9,4 |
+| La misma a 60 | 28,5 / 31,1 / 26,4 / 28,5 / 29,1 % | 54,7 a 55,1 | 18,2 a 18,3 |
+| El escritorio de esta PC, sin tapar | 7,0 / 6,4 % | 12,5 a 12,7 | 0,8 |
+
+Con la pantalla quieta no se codifica ni se envía nada, solo se mira cada 1 ms si hay cambios. Esa parte sola, con otra pantalla, había dado de 3,5 a 4,9 % en la Tarea 5.
+
+### Qué no muestran estas cifras
+
+- Todo es por hardware de AMD en una sola PC, con las dos partes en ella. No hay medidas con Intel ni NVIDIA, ni con una red real.
+- La sonda siempre codifica a 1920 × 1080 y tiene una ventana en movimiento. No mide pantallas de otro tamaño, ni el retraso del primer cambio tras un rato de quietud.
+- El uso del procesador no incluye el de la placa de video, ni se midió con el codificador de Windows.
+- El escritorio de esta PC nunca está quieto: otro programa cambia un cuadro de 10 × 10 píxeles unas 11 veces por segundo. Por eso la pantalla quieta se midió tapándolo. Sin taparlo nunca se deja de enviar (última fila de la tabla).

@@ -23,6 +23,8 @@ pub enum Seen {
 pub struct ReceivedFrame {
     pub annex_b: Vec<u8>,
     pub index: u32,
+    #[allow(dead_code, reason = "only the tests of the agent look at it")]
+    pub keyframe: bool,
     pub received_at: Instant,
     /// It is a keyframe or follows the last one that could be decoded.
     pub decodable: bool,
@@ -37,12 +39,16 @@ pub struct Technician {
 }
 
 /// A technician at work in its own task, which ends when this is dropped.
+///
+/// An order for `KEYFRAME` asks for one, and the rest go to that channel.
 pub struct Connected {
     pub seen: mpsc::UnboundedReceiver<Seen>,
     orders: mpsc::UnboundedSender<(String, Vec<u8>)>,
     /// Sends from the same address, as anybody can pretend to do.
     pub same_address: std::net::UdpSocket,
 }
+
+pub const KEYFRAME: &str = "a keyframe";
 
 fn base_config() -> RtcConfig {
     Rtc::builder()
@@ -173,6 +179,7 @@ async fn run(
     mut orders: mpsc::UnboundedReceiver<(String, Vec<u8>)>,
 ) {
     let mut channels: Vec<(ChannelId, String)> = Vec::new();
+    let mut video = None;
     let mut decoder = Decoder::default();
     let mut buffer = [0; 2048];
     let address = socket.local_addr().unwrap();
@@ -197,7 +204,8 @@ async fn run(
                             Seen::Data(label.clone(), message.data)
                         }
                         Event::MediaData(media) => {
-                            let frame = decoder.receive(media.data.to_vec());
+                            video = Some(media.mid);
+                            let frame = decoder.receive(media.data.to_vec(), media.contiguous);
                             // What a browser does when it cannot go on.
                             if !frame.decodable && decoder.may_complain() {
                                 let mut writer = rtc.writer(media.mid).unwrap();
@@ -223,6 +231,11 @@ async fn run(
             }
             order = orders.recv() => {
                 let Some((label, data)) = order else { return };
+                if label == KEYFRAME {
+                    let mut writer = rtc.writer(video.expect("an image")).unwrap();
+                    let _ = writer.request_keyframe(None, KeyframeRequestKind::Pli);
+                    continue;
+                }
                 let (id, _) = channels.iter().find(|(_, l)| *l == label).expect("open channel");
                 let mut channel = rtc.channel(*id);
                 let sent = channel.as_mut().map(|channel| channel.write(true, &data));
@@ -245,8 +258,12 @@ struct Decoder {
 }
 
 impl Decoder {
-    fn receive(&mut self, annex_b: Vec<u8>) -> ReceivedFrame {
-        let (index, keyframe) = read_frame(&annex_b);
+    /// `contiguous` if nothing was lost since the frame before.
+    fn receive(&mut self, annex_b: Vec<u8>, contiguous: bool) -> ReceivedFrame {
+        let (number, keyframe) = read_frame(&annex_b);
+        // Those of a real encoder have no number.
+        let next = self.last_decoded.map_or(0, |last| last + 1);
+        let index = number.unwrap_or(next + u32::from(!contiguous));
         let follows = self.last_decoded.is_some_and(|last| index == last + 1);
         let decodable = keyframe || follows;
         if decodable {
@@ -255,6 +272,7 @@ impl Decoder {
         ReceivedFrame {
             annex_b,
             index,
+            keyframe,
             received_at: Instant::now(),
             decodable,
         }
@@ -294,12 +312,15 @@ pub fn frame(index: u32, keyframe: bool, bytes: usize) -> EncodedFrame {
     }
 }
 
-fn read_frame(annex_b: &[u8]) -> (u32, bool) {
+/// The number that `frame` wrote, if it did, and whether it is a keyframe.
+fn read_frame(annex_b: &[u8]) -> (Option<u32>, bool) {
     let at = annex_b
-        .windows(START_CODE.len())
-        .rposition(|w| w == START_CODE)
+        .windows(3)
+        // Those of a real encoder may lack the first zero.
+        .rposition(|w| w == &START_CODE[1..])
         .expect("a start code");
-    let picture = &annex_b[at + START_CODE.len()..];
-    let digits = std::str::from_utf8(&picture[1..11]).unwrap();
-    (digits.parse().unwrap(), picture[0] == 0x65)
+    let picture = &annex_b[at + 3..];
+    let digits = picture.get(1..11).and_then(|d| std::str::from_utf8(d).ok());
+    let number = digits.and_then(|digits| digits.parse().ok());
+    (number, picture[0] & 0x1f == 5)
 }

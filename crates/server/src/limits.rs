@@ -18,6 +18,9 @@ pub const HTTP_WITHIN: Duration = Duration::from_secs(10);
 /// Largest request line and headers.
 pub const MAX_HTTP_BYTES: usize = 16 * 1024;
 pub const FIRST_MESSAGE_WITHIN: Duration = Duration::from_secs(10);
+/// A socket that is in no room, since its room ended or since it last tried to
+/// enter one. Enough to ask for a new code or to correct a wrong one.
+pub const WITHOUT_ROOM: Duration = Duration::from_secs(60);
 /// Proxies usually close what is silent for 60 s.
 pub const PING_EVERY: Duration = Duration::from_secs(20);
 pub const PONG_WITHIN: Duration = Duration::from_secs(10);
@@ -32,12 +35,17 @@ pub const RESUMES_PER_IP: usize = 60;
 /// Addresses or technicians remembered by each limit.
 pub const MAX_RATE_KEYS: usize = 10_000;
 
-/// Frames of any kind from one socket in each [`FRAMES_WINDOW`].
+/// Messages, pings and pongs from one socket in each [`FRAMES_WINDOW`]. The
+/// WebSocket library does not tell of the parts of an unfinished message, so
+/// those are not counted. They cost only processor time, in proportion to what
+/// the client sends: the size of the message is limited anyway.
 pub const MAX_FRAMES: u32 = 300;
 pub const FRAMES_WINDOW: Duration = Duration::from_secs(10);
 
 /// Each hash takes about 19 MiB and one processor.
 pub const MAX_HASHES: usize = 4;
+/// How long a token waits for its turn to be checked.
+pub const HASH_WITHIN: Duration = Duration::from_secs(5);
 
 /// The limits that depend on the machine or that tests have to reach.
 #[derive(Debug, Clone)]

@@ -100,9 +100,9 @@ async fn unknown_and_expired_ids_look_the_same() {
     technician.send(&ToServer::Leave).await;
     assert_eq!(host.recv().await, FromServer::PeerLeft);
     advance(60).await;
+    let mut other = server.connect().await;
     other.join(BETO, &expired_pair).await;
     assert_eq!(other.refused().await, ErrorCode::BadCode);
-    host.register().await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -159,6 +159,7 @@ async fn limits_joins() {
     assert_eq!(home.refused().await, ErrorCode::BadCode);
 
     advance(60).await;
+    let mut office = server.connect_from("192.0.2.1").await;
     office.join(ANA, "none").await;
     assert_eq!(office.refused().await, ErrorCode::BadCode);
 }
@@ -177,6 +178,7 @@ async fn limits_registrations() {
     .await;
     assert_eq!(host.refused().await, ErrorCode::RateLimited);
     advance(60).await;
+    let mut host = server.connect().await;
     host.register().await;
 }
 
@@ -318,17 +320,17 @@ async fn malformed_or_oversized_closes_socket() {
         // Valid, but one byte too long.
         Message::text(leave.clone() + &" ".repeat(MAX_SIGNAL_BYTES + 1 - leave.len())),
     ] {
+        let oversized = bad.len() > MAX_SIGNAL_BYTES;
         let (mut host, mut technician, _) = server.pair().await;
         // The server may close before it has read everything.
         let _ = host.try_send(bad).await;
         let said = host.closed().await;
-        // The error may be lost if the socket closes with bytes unread.
+        let malformed = [FromServer::Error {
+            code: ErrorCode::Malformed,
+        }];
+        // The error is lost if the socket closes with bytes unread.
         assert!(
-            said.is_empty()
-                || said
-                    == [FromServer::Error {
-                        code: ErrorCode::Malformed
-                    }],
+            said == malformed || (oversized && said.is_empty()),
             "{said:?}"
         );
         // At once: 30 s are for those who lose the connection.
@@ -417,6 +419,36 @@ async fn whoever_says_nothing_is_closed() {
     let mut rest = Vec::new();
     let _ = within(raw.read_to_end(&mut rest)).await;
     host.register().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn whoever_is_in_no_room_has_a_minute() {
+    let _frozen = freeze();
+    let server = start(config()).await;
+    let (mut host, _, _) = server.host().await;
+    let (mut paired_host, mut technician, _) = server.pair().await;
+    advance(9 * 60).await;
+    technician.relay(b"still here").await;
+    assert_eq!(paired_host.relayed().await, b"still here");
+
+    // The code expires now, and there is time to ask for another one.
+    advance(60).await;
+    let mut other = server.connect().await;
+    other.join(BETO, "none").await;
+    assert_eq!(other.refused().await, ErrorCode::BadCode);
+    advance(59).await;
+    host.register().await;
+    // Whoever writes a wrong code also has a minute to correct it.
+    for _ in 0..2 {
+        other.join(BETO, "none").await;
+        assert_eq!(other.refused().await, ErrorCode::BadCode);
+        advance(59).await;
+    }
+    advance(1).await;
+    assert_eq!(other.closed().await, []);
+    host.register().await;
+    paired_host.relay(b"still here").await;
+    assert_eq!(technician.relayed().await, b"still here");
 }
 
 #[tokio::test(start_paused = true)]

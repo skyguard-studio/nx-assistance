@@ -4,8 +4,8 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::{fmt, fs, io};
 
-use argon2::password_hash::{Ident, PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
-use argon2::{ARGON2ID_IDENT, Algorithm, Argon2, Params};
+use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::{ARGON2ID_IDENT, Argon2, Params};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Deserialize;
@@ -242,10 +242,8 @@ impl Account {
 }
 
 fn is_argon2id(hash: &str) -> bool {
-    const ID: Ident = ARGON2ID_IDENT;
-    debug_assert_eq!(Algorithm::Argon2id.ident(), ID);
     PasswordHash::new(hash).is_ok_and(|hash| {
-        hash.algorithm == ID
+        hash.algorithm == ARGON2ID_IDENT
             && hash.salt.is_some()
             && hash.hash.is_some()
             && Params::try_from(&hash).is_ok()

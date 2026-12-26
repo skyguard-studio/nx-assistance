@@ -58,8 +58,8 @@ pub async fn within<T>(work: impl Future<Output = T>) -> T {
     let mut alarm = ALARM.with_borrow(Clone::clone).expect("call freeze first");
     tokio::select! {
         biased;
-        done = work => done,
         _ = alarm.changed() => panic!("nothing arrived"),
+        done = work => done,
     }
 }
 
@@ -287,7 +287,7 @@ impl Client {
 
     /// Drops the connection without `Leave`, and returns once the server knows.
     pub async fn cut(mut self) {
-        let _ = self.0.send(Message::Close(None)).await;
+        let _ = self.try_send(Message::Close(None)).await;
         self.closed().await;
     }
 }

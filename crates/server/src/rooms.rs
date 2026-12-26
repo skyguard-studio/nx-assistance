@@ -2,7 +2,8 @@
 //! each PC is a [`Link`], the queue of what is to be sent to it.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::future::poll_fn;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nx_protocol::{ErrorCode, FromServer, IceServer};
@@ -15,29 +16,38 @@ use crate::{random, random_hex};
 pub const ROOM_LASTS: Duration = Duration::from_secs(10 * 60);
 /// How long a lost connection may take to come back.
 pub const RESUME_WITHIN: Duration = Duration::from_secs(30);
-/// Messages between the same two PCs, in both directions.
-pub const MAX_RELAYED: u32 = 2_000;
+/// Messages from each PC to the same other one.
+pub const MAX_RELAYED: u32 = 1_000;
 /// Messages waiting to be written to one socket.
 pub const MAX_OUTGOING: usize = 64;
-/// What waits for a PC that lost its connection.
+/// What waits for a PC that lost its connection, counting what was queued for
+/// that connection and never written.
 pub const MAX_WAITING: usize = 32;
 pub const MAX_WAITING_BYTES: usize = 256 * 1024;
 
 const IDS: u16 = 10_000;
 
-/// One connected PC.
+/// One connected PC. Its queue is shared, so that whatever is left in it when
+/// the connection ends can go to the next one.
 #[derive(Clone)]
 pub struct Link {
     pub id: u64,
     outgoing: mpsc::Sender<FromServer>,
+    queue: Arc<Mutex<mpsc::Receiver<FromServer>>>,
     cut: Arc<Notify>,
+    without_room_since: Arc<Mutex<Option<Instant>>>,
 }
 
 impl Link {
-    pub fn new(id: u64) -> (Self, mpsc::Receiver<FromServer>) {
+    pub fn new(id: u64) -> Self {
         let (outgoing, queue) = mpsc::channel(MAX_OUTGOING);
-        let cut = Arc::default();
-        (Self { id, outgoing, cut }, queue)
+        Self {
+            id,
+            outgoing,
+            queue: Arc::new(Mutex::new(queue)),
+            cut: Arc::default(),
+            without_room_since: Arc::new(Mutex::new(Some(Instant::now()))),
+        }
     }
 
     /// Queues a message. If the PC does not read as fast as it is written to,
@@ -49,6 +59,24 @@ impl Link {
         })
     }
 
+    /// The next message to write. Only the connection calls this.
+    pub async fn next(&self) -> Option<FromServer> {
+        poll_fn(|cx| self.queue.lock().unwrap().poll_recv(cx)).await
+    }
+
+    /// Like `next`, but it does not count for the turns that Tokio shares out,
+    /// which run out in a test that never waits.
+    #[cfg(test)]
+    pub fn try_next(&self) -> Option<FromServer> {
+        self.queue.lock().unwrap().try_recv().ok()
+    }
+
+    /// What nobody has begun to write.
+    pub fn take_unwritten(&self) -> Vec<FromServer> {
+        let mut queue = self.queue.lock().unwrap();
+        std::iter::from_fn(|| queue.try_recv().ok()).collect()
+    }
+
     fn cut(&self) {
         self.cut.notify_one();
     }
@@ -57,13 +85,27 @@ impl Link {
     pub async fn is_cut(&self) {
         self.cut.notified().await;
     }
+
+    /// Since when it has been in no room, or nothing if it is in one.
+    pub fn without_room_since(&self) -> Option<Instant> {
+        *self.without_room_since.lock().unwrap()
+    }
+
+    /// Its room ended, or it could not enter one: its time starts again.
+    pub fn has_no_room(&self) {
+        *self.without_room_since.lock().unwrap() = Some(Instant::now());
+    }
+
+    fn has_room(&self) {
+        *self.without_room_since.lock().unwrap() = None;
+    }
 }
 
 /// The message did not fit, so that PC is no longer in the session.
 #[derive(Debug)]
 pub struct Lost;
 
-/// The two PCs have relayed more than any negotiation needs.
+/// This PC has relayed more than any negotiation needs.
 #[derive(Debug, PartialEq, Eq)]
 pub struct TooManyMessages;
 
@@ -125,7 +167,8 @@ struct Room {
     expires: Instant,
     host: Seat,
     technician: Option<Seat>,
-    relayed: u32,
+    relayed_by_host: u32,
+    relayed_by_technician: u32,
 }
 
 impl Room {
@@ -153,6 +196,17 @@ impl Rooms {
         self.rooms.len()
     }
 
+    /// Whether any room, or the index, still counts on this connection.
+    #[cfg(test)]
+    pub fn has_seat(&self, link: u64) -> bool {
+        let here = |seat: &Seat| matches!(&seat.presence, Presence::Here(l) if l.id == link);
+        self.links.contains_key(&link)
+            || self
+                .rooms
+                .values()
+                .any(|room| here(&room.host) || room.technician.as_ref().is_some_and(here))
+    }
+
     /// Opens a room, or answers `Busy` if every id is taken.
     pub fn register(&mut self, link: &Link, now: Instant) -> Result<(), ErrorCode> {
         self.expire(now);
@@ -166,7 +220,8 @@ impl Rooms {
                 expires: now + ROOM_LASTS,
                 host,
                 technician: None,
-                relayed: 0,
+                relayed_by_host: 0,
+                relayed_by_technician: 0,
             },
         );
         self.tell(
@@ -205,7 +260,8 @@ impl Rooms {
         let resume_token = seat.resume_token.clone();
         if let Some(room) = self.rooms.get_mut(&id) {
             room.technician = Some(seat);
-            room.relayed = 0;
+            room.relayed_by_host = 0;
+            room.relayed_by_technician = 0;
         }
         self.tell(
             place,
@@ -230,7 +286,8 @@ impl Rooms {
     /// Gives the seat of that token to this connection, even if the server has
     /// not noticed yet that the previous one is dead. The answer is the same
     /// as to `HostRegister` or `TechJoin`, and then comes what was waiting. An
-    /// unknown, used or late token is `Expired`.
+    /// unknown, used or late token is `Expired`, and so is that of a PC that
+    /// has missed too much.
     pub fn resume(
         &mut self,
         link: &Link,
@@ -239,7 +296,12 @@ impl Rooms {
         now: Instant,
     ) -> Result<(), ErrorCode> {
         self.expire(now);
-        let place = self.tokens.remove(resume_token).ok_or(ErrorCode::Expired)?;
+        let place = *self.tokens.get(resume_token).ok_or(ErrorCode::Expired)?;
+        if let Some(old) = self.step_away(place, now) {
+            old.cut();
+        }
+        // The seat may have been lost just now.
+        self.tokens.remove(resume_token).ok_or(ErrorCode::Expired)?;
         let seat = self.seat(link, place);
         let resume_token = seat.resume_token.clone();
         let room = self.rooms.get_mut(&place.0).ok_or(ErrorCode::Expired)?;
@@ -247,11 +309,7 @@ impl Rooms {
         let old = room.seat(place.1).ok_or(ErrorCode::Expired)?;
         let waiting = match std::mem::replace(old, seat).presence {
             Presence::Away { waiting, .. } => waiting,
-            Presence::Here(old) => {
-                self.links.remove(&old.id);
-                old.cut();
-                Vec::new()
-            }
+            Presence::Here(_) => Vec::new(),
         };
 
         self.tell(
@@ -286,10 +344,14 @@ impl Rooms {
         if room.technician.is_none() {
             return Ok(());
         }
-        if room.relayed >= MAX_RELAYED {
+        let relayed = match side {
+            Side::Host => &mut room.relayed_by_host,
+            Side::Technician => &mut room.relayed_by_technician,
+        };
+        if *relayed >= MAX_RELAYED {
             return Err(TooManyMessages);
         }
-        room.relayed += 1;
+        *relayed += 1;
         self.tell((id, side.other()), FromServer::Relay { payload });
         Ok(())
     }
@@ -304,16 +366,30 @@ impl Rooms {
 
     /// The connection was lost. Nobody is told unless it does not come back.
     pub fn disconnected(&mut self, link: u64, now: Instant) {
-        let Some((id, side)) = self.links.remove(&link) else {
-            return;
-        };
-        if let Some(seat) = self.rooms.get_mut(&id).and_then(|room| room.seat(side)) {
-            seat.presence = Presence::Away {
-                until: now + RESUME_WITHIN,
-                waiting: Vec::new(),
-                bytes: 0,
-            };
+        if let Some(&place) = self.links.get(&link) {
+            self.step_away(place, now);
         }
+    }
+
+    /// Parts a seat from its connection, which is returned. What that one had
+    /// not begun to write waits for the next; if it is too much, the seat is
+    /// lost.
+    fn step_away(&mut self, place: Place, now: Instant) -> Option<Link> {
+        let seat = self.rooms.get_mut(&place.0)?.seat(place.1)?;
+        let Presence::Here(link) = &seat.presence else {
+            return None;
+        };
+        let link = link.clone();
+        seat.presence = Presence::Away {
+            until: now + RESUME_WITHIN,
+            waiting: Vec::new(),
+            bytes: 0,
+        };
+        self.links.remove(&link.id);
+        for message in link.take_unwritten() {
+            self.tell(place, message);
+        }
+        Some(link)
     }
 
     /// Ends what is over at this time. Called before anything that depends on
@@ -346,6 +422,7 @@ impl Rooms {
     /// A new seat with a new token. The caller puts it in its room.
     fn seat(&mut self, link: &Link, place: Place) -> Seat {
         let resume_token = random_hex::<32>();
+        link.has_room();
         self.links.insert(link.id, place);
         self.tokens.insert(resume_token.clone(), place);
         Seat {
@@ -397,6 +474,7 @@ impl Rooms {
     fn forget(&mut self, seat: &Seat) {
         self.tokens.remove(&seat.resume_token);
         if let Presence::Here(link) = &seat.presence {
+            link.has_no_room();
             self.links.remove(&link.id);
         }
     }
@@ -423,16 +501,15 @@ mod tests {
 
     const NO_ICE: [Vec<IceServer>; 2] = [Vec::new(), Vec::new()];
 
-    struct Pc(Link, mpsc::Receiver<FromServer>);
+    struct Pc(Link);
 
     impl Pc {
         fn new(id: u64) -> Self {
-            let (link, queue) = Link::new(id);
-            Self(link, queue)
+            Self(Link::new(id))
         }
 
         fn next(&mut self) -> Option<FromServer> {
-            self.1.try_recv().ok()
+            self.0.try_next()
         }
 
         fn registered(&mut self) -> (String, String) {
@@ -487,7 +564,8 @@ mod tests {
                         expires,
                         host,
                         technician: None,
-                        relayed: 0,
+                        relayed_by_host: 0,
+                        relayed_by_technician: 0,
                     },
                 );
             }
@@ -587,17 +665,26 @@ mod tests {
         let now = Instant::now();
         let mut rooms = Rooms::default();
         let (mut host, mut technician, _) = pair(&mut rooms, now);
-        for n in 0..MAX_RELAYED {
-            let (from, to) = if n % 2 == 0 {
-                (1, &mut technician)
-            } else {
-                (2, &mut host)
-            };
-            rooms.relay(from, vec![]).unwrap();
-            assert!(to.next().is_some());
+        for _ in 0..MAX_RELAYED {
+            rooms.relay(1, vec![]).unwrap();
+            assert!(technician.next().is_some());
         }
+        // Only whoever used it up has to stop.
         assert_eq!(rooms.relay(1, vec![]), Err(TooManyMessages));
         assert_eq!(technician.next(), None);
+        for _ in 0..MAX_RELAYED {
+            rooms.relay(2, vec![]).unwrap();
+            assert!(host.next().is_some());
+        }
+        assert_eq!(rooms.relay(2, vec![]), Err(TooManyMessages));
+
+        // Another technician is another session.
+        let id = format!("{:04}", rooms.rooms.keys().next().unwrap());
+        rooms.leave(2, now);
+        let second = Pc::new(3);
+        rooms.join(&second.0, &id, "Beto", NO_ICE, now).unwrap();
+        rooms.relay(1, vec![]).unwrap();
+        rooms.relay(3, vec![]).unwrap();
     }
 
     #[test]

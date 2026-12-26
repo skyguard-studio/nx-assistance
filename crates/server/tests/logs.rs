@@ -99,6 +99,7 @@ async fn logs_contain_no_payload_or_token() {
     technician.recv().await;
     // The summary of the minute.
     advance(61).await;
+    let mut technician = server.connect().await;
     technician.join(BETO, "0000").await;
     technician.refused().await;
     server.task.abort();

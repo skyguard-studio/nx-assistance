@@ -431,6 +431,8 @@ pub enum Scene {
     /// For a moment it changes the cursor all the time, and more is told than
     /// can be sent. Then it says how everything stays.
     ChangesTheCursor,
+    /// It waits for a change in the middle of its work, as the real one does.
+    ChangesLate,
     /// It does not return when the session is over.
     Hangs,
 }
@@ -458,6 +460,9 @@ pub struct FakeScreen {
     pub broken: AtomicBool,
     /// It said how the cursor stays.
     pub calm: AtomicBool,
+    /// It waits for a change, and that there is one.
+    pub waiting: AtomicBool,
+    pub changed: AtomicBool,
 }
 
 impl FakeScreen {
@@ -490,6 +495,14 @@ impl FakeScreen {
         let mut keyframe = true;
         let mut index = 0;
         while link.wait_ready() {
+            if index == 20 && self.scene == Scene::ChangesLate {
+                self.waiting.store(true, Ordering::Relaxed);
+                let since = Instant::now();
+                while !self.changed.load(Ordering::Relaxed) && since.elapsed() < PATIENCE {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                link.tell(cursor_shape(1));
+            }
             match self.scene {
                 Scene::FailsLater if index == 5 => return Err(MediaError::DeviceLost),
                 Scene::StopsByItself if index == 5 => return Ok(()),
@@ -568,6 +581,8 @@ impl Agent {
             bandwidth: AtomicU32::new(0),
             broken: AtomicBool::new(false),
             calm: AtomicBool::new(false),
+            waiting: AtomicBool::new(false),
+            changed: AtomicBool::new(false),
         };
         Self::showing(address, screen, net, react)
     }

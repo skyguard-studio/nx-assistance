@@ -610,6 +610,54 @@ async fn finish_tells_the_technician() {
     session.agent.new_code().await;
 }
 
+/// The screen may be waiting for a change when everything ends, with the
+/// connection still open for the goodbye.
+#[tokio::test(start_paused = true)]
+async fn nothing_captured_after_the_end_reaches_the_technician() {
+    let _frozen = freeze();
+    for reason in [
+        EndReason::ClientFinished,
+        EndReason::TechnicianFinished,
+        EndReason::ScreenUnavailable,
+    ] {
+        let server = RealServer::start().await;
+        let agent = Agent::with(server.address(), Scene::ChangesLate, LOOPBACK);
+        let mut session = Session::with(server, agent, true).await;
+        let screen = session.agent.screen.clone();
+        until("it waits for a change", || {
+            screen.waiting.load(Ordering::Relaxed)
+        })
+        .await;
+        match reason {
+            EndReason::ClientFinished => session.agent.ask(AgentCommand::Finish).await,
+            EndReason::TechnicianFinished => {
+                session
+                    .media
+                    .send("control", &ControlMessage::End { reason });
+            }
+            _ => {
+                screen.broken.store(true, Ordering::Relaxed);
+                screen.changed.store(true, Ordering::Relaxed);
+            }
+        }
+        // Whoever finishes does not need to be told.
+        if reason != EndReason::TechnicianFinished {
+            assert_eq!(session.media.farewell().await, reason);
+        }
+        let journal = session.agent.journal.clone();
+        until("released", || journal.all() == [InputEvent::ReleaseAll]).await;
+        real_pause(Duration::from_millis(50)).await;
+        while session.media.saw_anything() {}
+        screen.changed.store(true, Ordering::Relaxed);
+        until("the capture stops", || {
+            screen.ended.load(Ordering::Relaxed) == 1
+        })
+        .await;
+        real_pause(Duration::from_millis(200)).await;
+        assert!(!session.media.saw_anything(), "{reason:?}");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn finish_works_before_the_technician_connects() {
     let _frozen = freeze();

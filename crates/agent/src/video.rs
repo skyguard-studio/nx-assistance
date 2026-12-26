@@ -53,7 +53,7 @@ impl VideoLink {
     /// Blocks until a frame encoded now would be sent at once, and returns
     /// `false` if the session is over instead. Capture and encode only then.
     pub fn wait_ready(&self) -> bool {
-        let ready = self.sender.wait_ready() && !self.requests.stopped.load(Ordering::Acquire);
+        let ready = self.sender.wait_ready() && !self.is_stopped();
         if !ready {
             self.requests.told.store(true, Ordering::Release);
         }
@@ -63,7 +63,15 @@ impl VideoLink {
     /// Sends a frame. The first one must be a keyframe, and they all come in
     /// order from this thread.
     pub fn send(&self, frame: EncodedFrame) {
-        self.sender.send(frame);
+        // It may be of something that changed after the end, while the source
+        // waited for that. The connection is still open for the goodbye.
+        if !self.is_stopped() {
+            self.sender.send(frame);
+        }
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.requests.stopped.load(Ordering::Acquire)
     }
 
     /// Tells the technician something about the screen, such as the cursor.
@@ -174,7 +182,8 @@ impl Video {
         self.requests.relayed.store(relayed, Ordering::Relaxed);
     }
 
-    /// No more images, from now on.
+    /// No more images from now on, wherever the source is. What it still tells
+    /// stays on the board.
     pub fn stop(&self) {
         self.requests.stopped.store(true, Ordering::Release);
     }

@@ -45,6 +45,9 @@ pub(super) struct Motion {
     /// Since when the new images have been too much, one after another and without
     /// a rest between them.
     since: Option<Instant>,
+    /// The longest that one has taken. It halves with each that is too much and
+    /// takes less than half of it.
+    longest: Duration,
     /// Since when they are not.
     light_since: Option<Instant>,
     /// It has moved for long enough. Until when to look whether it goes on.
@@ -56,7 +59,7 @@ pub(super) struct Motion {
     moved_at: Option<Instant>,
     /// How much of the screen the last image changed.
     changed: f64,
-    /// And the one that was too much, after moving for long enough.
+    /// And the last one that was too much.
     moving: f64,
 }
 
@@ -124,14 +127,26 @@ impl Motion {
             return;
         }
         self.light_since = None;
-        if is_reduced && was_light {
+        if is_reduced {
+            if !was_light {
+                self.since.get_or_insert(now);
+            }
             return;
         }
-        let long_enough = *self.since.get_or_insert(now) + MOVES_FOR <= now;
+        let since = *self.since.get_or_insert(now);
+        // Those after a large change, such as a new page, make it sharper, and each
+        // takes less. Those of a movement take more or less the same, except some.
+        let is_less = takes < self.longest / 2;
+        self.longest = match is_less {
+            true => self.longest / 2,
+            false => self.longest.max(takes),
+        };
+        let is_same = self.changed >= self.moving * SAME_MOVEMENT;
+        self.moving = self.changed;
+        let long_enough = since + MOVES_FOR <= now;
         let may_again = self.reduced_at.is_none_or(|at| at + REDUCE_AGAIN <= now);
-        if wanted < 1.0 && long_enough && may_again && !is_reduced {
+        if wanted < 1.0 && is_same && !is_less && long_enough && may_again {
             self.in_doubt_until = Some(now + STILL_AFTER);
-            self.moving = self.changed;
         }
     }
 }

@@ -1156,6 +1156,40 @@ fn what_moves_too_much_for_the_line_is_smaller_until_it_stops() {
     }
 }
 
+/// An encoder does not manage to make all the images of a movement as large.
+#[test]
+fn a_movement_of_uneven_images_is_as_much_a_movement() {
+    for (bps, smaller) in SCALED {
+        let scroll = changes(SECOND..5 * SECOND, 60, |id| Picture {
+            bytes: 90_000 - 10_000 * (id % 5) as usize,
+            ..scrolled(id)
+        });
+        let resized = on_a_line(bps, scroll).play().resized();
+        let (at, size) = resized[0];
+        assert_eq!((resized.len(), size), (2, smaller), "{resized:?}");
+        assert!(at < 2_300 * MS, "{at:?} at {bps}");
+    }
+}
+
+/// By hardware, the one after the first may take much less than the rest.
+#[test]
+fn an_image_that_takes_less_does_not_begin_a_movement_again() {
+    for (bps, within) in [(2_500_000, 1_600 * MS), (1_000_000, 1_900 * MS)] {
+        let takes = Duration::from_secs_f64(50_000.0 * 8.0 / (f64::from(bps) * 0.85));
+        let second = SECOND + takes / 2..SECOND + takes + 30 * MS;
+        let less = |id| Picture {
+            bytes: 21_000,
+            ..scrolled(id)
+        };
+        let scroll = changes(SECOND..second.start, 60, scrolled)
+            .chain(changes(second.clone(), 60, less))
+            .chain(changes(second.end..5 * SECOND, 60, scrolled));
+        let resized = on_a_line(bps, scroll).play().resized();
+        assert_eq!(resized.len(), 2, "{resized:?}");
+        assert!(resized[0].0 < within, "{resized:?} at {bps}");
+    }
+}
+
 #[test]
 fn images_that_are_skipped_or_take_little_do_not_end_a_movement() {
     let uneven = |id: u32| match id % 3 {
@@ -1172,7 +1206,13 @@ fn images_that_are_skipped_or_take_little_do_not_end_a_movement() {
         saves.saves = 1;
         let mut fits = of(scrolled);
         fits.fits = true;
+        // The end of a chapter goes by.
+        let blank = 4 * SECOND..4_150 * MS;
+        let blank = changes(SECOND..blank.start, 60, scrolled)
+            .chain(changes(blank.clone(), 60, empty_screen))
+            .chain(changes(blank.end..8 * SECOND, 60, scrolled));
         for (name, stage) in [
+            ("blank", on_a_line(bps, blank)),
             ("uneven", of(uneven)),
             ("skips", skips),
             ("saves", saves),
@@ -1364,6 +1404,10 @@ fn something_small_that_goes_on_does_not_keep_the_images_small() {
         },
         _ => caret(id),
     };
+    let sharpens_all = |id: u32| match id % 10 {
+        0 => scrolled(id),
+        _ => empty_screen(id),
+    };
     for (bps, smaller) in SCALED {
         // Somebody types right after, or there is an animation on the page.
         for (per_second, picture) in [
@@ -1375,6 +1419,8 @@ fn something_small_that_goes_on_does_not_keep_the_images_small() {
             // There are programs that always draw everything again.
             (60, empty_screen),
             (30, empty_screen),
+            (60, sharpens_all),
+            (30, sharpens_all),
         ] {
             let scroll = changes(SECOND..3 * SECOND, 60, scrolled);
             let then = changes(3 * SECOND..9 * SECOND, per_second, picture);
@@ -1423,7 +1469,8 @@ fn a_film_that_fits_does_not_keep_the_images_small() {
     }
 }
 
-/// The scroll may stop just when it is about to be too long.
+/// The scroll may stop just when it is about to be too long, and the first image
+/// of the film alone makes the page sharper.
 #[test]
 fn a_film_that_fits_does_not_make_the_images_small() {
     let mut smaller = 0;
@@ -1431,9 +1478,14 @@ fn a_film_that_fits_does_not_make_the_images_small() {
         for i in 0..100 {
             let end = SECOND + 10 * MS * i;
             let scroll = changes(SECOND..end, 60, scrolled);
-            let film = film_in_a_page(bps, 15 * MS, 0.5);
-            let film = changes(end + 12 * MS..9 * SECOND, 60, film);
-            let resized = on_a_line(bps, scroll.chain(film)).play().resized();
+            let film = |takes| film_in_a_page(bps, takes, 0.5);
+            let of_scroll = Duration::from_secs_f64(50_000.0 * 8.0 / (f64::from(bps) * 0.85));
+            let first = end + 12 * MS..end + of_scroll;
+            let rest = first.end..9 * SECOND;
+            let first = changes(first, 60, film(of_scroll.mul_f64(0.6)));
+            let rest = changes(rest, 60, film(15 * MS));
+            let resized = on_a_line(bps, scroll.chain(first).chain(rest));
+            let resized = resized.play().resized();
             if let Some((at, _)) = resized.first() {
                 // It was the scroll, seen as soon as the image before was encoded.
                 assert!(*at < end + 10 * MS, "{at:?} after {end:?} at {bps}");
@@ -1442,6 +1494,63 @@ fn a_film_that_fits_does_not_make_the_images_small() {
         }
     }
     assert!(smaller > 50, "{smaller}");
+}
+
+/// Nor if the page has just opened, or the film itself on the whole screen. The
+/// encoder makes it sharper with the next images, each of which takes less.
+#[test]
+fn a_film_on_a_new_page_does_not_make_the_images_small() {
+    let stories = [
+        (24, 0.25, &[0.33][..]),
+        (30, 0.25, &[0.33]),
+        (60, 0.25, &[0.33]),
+        (30, 1.0, &[0.33]),
+        (60, 1.0, &[0.33]),
+        (30, 0.25, &[0.65, 0.45]),
+        (30, 1.0, &[0.33, 0.17]),
+    ];
+    for (bps, _) in SCALED {
+        for (per_second, part, sharper) in stories {
+            let film = |takes| film_in_a_page(bps, takes, part);
+            // What was clicked changes a little before.
+            let click = film_in_a_page(bps, 110 * MS, 0.01)(2);
+            let mut events = vec![
+                (970 * MS, Event::Shows(click)),
+                (SECOND, Event::Shows(page(1))),
+            ];
+            let bytes_per_second = f64::from(bps) * 0.85 / 8.0;
+            let opens = Duration::from_secs_f64(page(1).bytes as f64 / bytes_per_second);
+            // Each one waits until the one before has left.
+            let mut from = SECOND + 120 * MS;
+            let mut until = SECOND + opens + 160 * MS;
+            for part_of_it in sharper {
+                let takes = opens.mul_f64(*part_of_it);
+                events.extend(changes(from..until, per_second, film(takes)));
+                (from, until) = (until, until + takes);
+            }
+            events.extend(changes(from..9 * SECOND, per_second, film(14 * MS)));
+            let resized = on_a_line(bps, events).play().resized();
+            let of = format!("{per_second} in {part} at {bps}, {sharper:?}");
+            assert_eq!(resized, [], "{of}");
+        }
+    }
+}
+
+/// How long something moved does not count for what comes after it.
+#[test]
+fn a_film_after_a_long_movement_does_not_make_the_images_small_again() {
+    let film = |takes| film_in_a_page(2_500_000, takes, 0.5);
+    // Until the page is whole again, and one more.
+    let sharp = 14_670 * MS;
+    let events = changes(SECOND..14 * SECOND, 60, scrolled)
+        .chain(changes(14 * SECOND..sharp, 60, film(110 * MS)))
+        .chain(changes(sharp..20 * SECOND, 60, film(15 * MS)));
+    let mut stage = on_a_line(2_500_000, events);
+    stage.opening = 10 * MS;
+    stage.end = stage.start + 20 * SECOND;
+    let resized = stage.play().resized();
+    let sizes: Vec<_> = resized.iter().map(|(_, size)| *size).collect();
+    assert_eq!(sizes, [(960, 540), SMALL], "{resized:?}");
 }
 
 #[test]

@@ -62,38 +62,30 @@ fn a_slow_climb_ends_at_the_top() {
     assert_eq!(quality.params().bitrate_bps, 20 * MBPS);
 }
 
-/// Images per second and scale.
-fn level(quality: &QualityController) -> (u32, f64) {
-    let params = quality.params();
-    (params.fps, params.scale)
-}
-
 #[test]
-fn a_slower_network_takes_fewer_and_smaller_images_at_once() {
+fn a_slower_network_takes_smaller_images_at_once() {
     for (estimate, expected) in [
-        (100 * MBPS, (60, 1.0)),
-        (6 * MBPS, (60, 1.0)),
-        (6 * MBPS - 1, (30, 1.0)),
-        (3 * MBPS, (30, 1.0)),
-        (3 * MBPS - 1, (30, 0.75)),
-        (1_500_000, (30, 0.75)),
-        (1_499_999, (15, 0.5)),
-        (0, (15, 0.5)),
+        (100 * MBPS, 1.0),
+        (3 * MBPS, 1.0),
+        (3 * MBPS - 1, 0.75),
+        (1_500_000, 0.75),
+        (1_499_999, 0.5),
+        (0, 0.5),
     ] {
         let (mut quality, now) = at_the_top();
         quality.on_bandwidth(estimate, now);
-        assert_eq!(level(&quality), expected, "{estimate}");
+        assert_eq!(quality.params().scale, expected, "{estimate}");
     }
 }
 
 #[test]
 fn nothing_is_saved_until_something_is_measured() {
     let mut quality = QualityController::new();
-    assert_eq!(level(&quality), (60, 1.0));
+    assert_eq!(quality.params().scale, 1.0);
     quality.on_bandwidth(8 * MBPS, Instant::now());
-    assert_eq!(level(&quality), (60, 1.0));
-    quality.on_bandwidth(5 * MBPS, Instant::now());
-    assert_eq!(level(&quality), (30, 1.0));
+    assert_eq!(quality.params().scale, 1.0);
+    quality.on_bandwidth(2 * MBPS, Instant::now());
+    assert_eq!(quality.params().scale, 0.75);
 }
 
 #[test]
@@ -102,35 +94,31 @@ fn going_up_needs_five_steady_seconds() {
     quality.on_bandwidth(MBPS, start);
     let mut after = |ms: u32, bps| {
         quality.on_bandwidth(bps, start + ms * MS);
-        level(&quality)
+        quality.params().scale
     };
-    assert_eq!(after(1_000, 2 * MBPS), (15, 0.5));
+    assert_eq!(after(1_000, 2 * MBPS), 0.5);
     // Each level counts its own time.
-    assert_eq!(after(3_000, 8 * MBPS), (15, 0.5));
-    assert_eq!(after(5_900, 8 * MBPS), (15, 0.5));
-    assert_eq!(after(6_000, 8 * MBPS), (30, 0.75));
-    assert_eq!(after(7_900, 8 * MBPS), (30, 0.75));
-    assert_eq!(after(8_000, 8 * MBPS), (60, 1.0));
+    assert_eq!(after(3_000, 8 * MBPS), 0.5);
+    assert_eq!(after(5_900, 8 * MBPS), 0.5);
+    assert_eq!(after(6_000, 8 * MBPS), 0.75);
+    assert_eq!(after(7_900, 8 * MBPS), 0.75);
+    assert_eq!(after(8_000, 8 * MBPS), 1.0);
     // Down at once, and then it starts again.
-    assert_eq!(after(8_100, 5 * MBPS), (30, 1.0));
-    assert_eq!(after(8_200, 8 * MBPS), (30, 1.0));
-    assert_eq!(after(13_100, 8 * MBPS), (30, 1.0));
-    assert_eq!(after(13_200, 8 * MBPS), (60, 1.0));
+    assert_eq!(after(8_100, 2 * MBPS), 0.75);
+    assert_eq!(after(8_200, 8 * MBPS), 0.75);
+    assert_eq!(after(13_100, 8 * MBPS), 0.75);
+    assert_eq!(after(13_200, 8 * MBPS), 1.0);
 }
 
 #[test]
 fn an_estimate_that_oscillates_does_not_raise_anything() {
-    for (low, high, expected) in [
-        (1_400_000, 1_600_000, (15, 0.5)),
-        (2_900_000, 3_100_000, (30, 0.75)),
-        (5_900_000, 6_100_000, (30, 1.0)),
-    ] {
+    for (low, high, expected) in [(1_400_000, 1_600_000, 0.5), (2_900_000, 3_100_000, 0.75)] {
         let (mut quality, start) = at_the_top();
         quality.on_bandwidth(low, start);
         for i in 0..40 {
             let estimate = if i % 2 == 0 { high } else { low };
             quality.on_bandwidth(estimate, start + 100 * MS * i);
-            assert_eq!(level(&quality), expected, "{estimate} after {i}");
+            assert_eq!(quality.params().scale, expected, "{estimate} after {i}");
         }
     }
 }

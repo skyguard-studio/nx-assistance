@@ -19,17 +19,17 @@ const STILL_AFTER: Duration = Duration::from_millis(50);
 /// with fewer it takes longer to use up the bitrate.
 const IMAGE_TIME: Duration = Duration::from_micros(16_667);
 
-/// How much sooner than its turn may an image leave, since they never come at
-/// regular times, and how much later may one that waits, in case there is a newer
-/// one by then.
-const LEEWAY: Duration = Duration::from_millis(5);
-
-/// An image that takes to leave this many times its turn is too much for the line
-/// if it is part of a movement: there are far fewer than there could be.
-const TOO_MUCH: f64 = 2.0;
+/// An image that takes longer than this to leave, divided by the scale that they
+/// would have, is too much for the line if it is part of a movement. The smaller
+/// they would be, the more there has to be to gain: at 0.75 there are fewer than 15
+/// per second, and at 0.5 fewer than 10, which is less than somebody who types
+/// needs on the slowest network.
+const TOO_MUCH: Duration = Duration::from_millis(50);
 /// The same for one that is already smaller. The same change takes up to four
-/// times less in it, and it must not go back to full size for that.
-const STILL_TOO_MUCH: f64 = 0.5;
+/// times less in it, and an encoder that manages to keep a movement within the
+/// bitrate makes images of 17 ms, 60 per second. It must not go back to full size
+/// for that.
+const STILL_TOO_MUCH: Duration = Duration::from_millis(10);
 /// How long something has to move for the images to get smaller: more than what a
 /// step of the wheel takes. And how long it has to be still to go back.
 const MOVES_FOR: Duration = Duration::from_millis(300);
@@ -129,7 +129,6 @@ pub(crate) fn show<W: Works>(
     let mut last: Option<W::Image> = None;
     // It has not been encoded yet.
     let mut new = false;
-    let mut turns = Turns::default();
     let mut motion = Motion::default();
     let mut still = Still::default();
     let mut reporter = Reporter::default();
@@ -144,8 +143,9 @@ pub(crate) fn show<W: Works>(
         if !busy && !new {
             motion.line_is_free(now);
         }
+        // One that came while the line was busy leaves now, if none is newer.
         let image = match new {
-            true => turns.patience(now),
+            true => Duration::ZERO,
             false => still.patience(now),
         };
         let patience = LOOK.min(image).min(reporter.patience(now));
@@ -159,7 +159,6 @@ pub(crate) fn show<W: Works>(
             reporter.pointer(message);
             sight = works.look(Duration::ZERO)?;
         }
-        let just_came = matches!(sight, Sight::Image(_));
         match sight {
             Sight::Image(image) => {
                 motion.changed(works.now());
@@ -176,15 +175,8 @@ pub(crate) fn show<W: Works>(
             Sight::Nothing => {}
         }
         let now = works.now();
-        let due = match new {
-            true => turns.lets(now, just_came),
-            false => still.repeats(now) || motion.is_over(now),
-        };
-        let wanted = match busy {
-            true => new,
-            false => due || line.keyframe_wanted(),
-        };
-        let image = last.as_mut().filter(|_| wanted);
+        let again = still.repeats(now) || motion.is_over(now) || line.keyframe_wanted();
+        let image = last.as_mut().filter(|_| new || again && !busy);
         // It drops the position that waits on the board, so it goes first.
         reporter.tell_shape(now, quality.params().bitrate_bps, line);
         reporter.report(now, image.is_some(), works.is_hardware(), line);
@@ -212,14 +204,12 @@ pub(crate) fn show<W: Works>(
         let encoded = works.encode(image, (!new).then_some(now), keyframe)?;
         let says_more = new || keyframe || size != size_before;
         still.encoded(now, says_more, encoded.as_ref());
-        if std::mem::take(&mut new) {
-            let turn = SECOND / params.fps;
-            turns.took(now, turn);
-            if let Some(encoded) = &encoded {
-                let bits = encoded.frame.annex_b.len() as f64 * 8.0;
-                let takes = bits / f64::from(params.bitrate_bps);
-                motion.encoded(now, takes / turn.as_secs_f64(), params.scale);
-            }
+        if std::mem::take(&mut new)
+            && let Some(encoded) = &encoded
+        {
+            let bits = encoded.frame.annex_b.len() as f64 * 8.0;
+            let takes = Duration::from_secs_f64(bits / f64::from(params.bitrate_bps));
+            motion.encoded(now, takes, params.scale);
         }
         if let Some(encoded) = encoded {
             reporter.images += 1;
@@ -227,37 +217,6 @@ pub(crate) fn show<W: Works>(
         }
     }
     Ok(())
-}
-
-/// Spaces the images of something that moves.
-///
-/// What counts is how many there are on average, and one turn can be saved. So
-/// what changes after a quiet while leaves at once, and so does what comes right
-/// after it, as when a click presses a button and then opens a menu.
-#[derive(Default)]
-struct Turns {
-    next_at: Option<Instant>,
-}
-
-impl Turns {
-    fn patience(&self, now: Instant) -> Duration {
-        let until = |at: Instant| (at + LEEWAY).saturating_duration_since(now);
-        self.next_at.map_or(Duration::ZERO, until)
-    }
-
-    /// Whether a new image may leave now.
-    fn lets(&self, now: Instant, just_came: bool) -> bool {
-        let on_time = |at: Instant| match just_came {
-            true => at <= now + LEEWAY,
-            false => at + LEEWAY <= now,
-        };
-        self.next_at.is_none_or(on_time)
-    }
-
-    /// `time` is that of each turn.
-    fn took(&mut self, now: Instant, time: Duration) {
-        self.next_at = Some(self.next_at.map_or(now, |at| (at + time).max(now)));
-    }
 }
 
 /// Decides when the images are smaller: while something moves without stopping
@@ -273,8 +232,7 @@ struct Motion {
     /// Since when the new images have been too much, one after another and without
     /// a rest between them.
     since: Option<Instant>,
-    /// Since when they are not. Only one says nothing: encoders save after those
-    /// that took too much.
+    /// Since when they are not.
     light_since: Option<Instant>,
     /// It has moved for long enough. Until when to look whether it goes on.
     in_doubt_until: Option<Instant>,
@@ -324,17 +282,28 @@ impl Motion {
         self.reduced.unwrap_or(1.0)
     }
 
-    /// A new image takes this many turns to leave.
-    fn encoded(&mut self, now: Instant, turns: f64, wanted: f64) {
+    /// A new image takes this long to leave.
+    ///
+    /// Only one says nothing. Encoders save after those that took too much, and
+    /// around something small that goes on they sharpen the rest now and then.
+    fn encoded(&mut self, now: Instant, takes: Duration, wanted: f64) {
         let is_reduced = self.reduced.is_some();
-        let limit = if is_reduced { STILL_TOO_MUCH } else { TOO_MUCH };
-        if turns <= limit {
-            if *self.light_since.get_or_insert(now) + STILL_AFTER < now {
+        let was_light = self.light_since.is_some();
+        let limit = match is_reduced {
+            true => STILL_TOO_MUCH,
+            false => TOO_MUCH.div_f64(wanted),
+        };
+        if takes <= limit {
+            let light_since = *self.light_since.get_or_insert(now);
+            if is_reduced && was_light || light_since + STILL_AFTER < now {
                 self.since = None;
             }
             return;
         }
         self.light_since = None;
+        if is_reduced && was_light {
+            return;
+        }
         let long_enough = *self.since.get_or_insert(now) + MOVES_FOR <= now;
         let may_again = self.reduced_at.is_none_or(|at| at + REDUCE_AGAIN <= now);
         if wanted < 1.0 && long_enough && may_again && !is_reduced {

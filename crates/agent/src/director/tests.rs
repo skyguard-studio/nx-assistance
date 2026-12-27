@@ -162,6 +162,8 @@ struct Stage {
     leaving: Duration,
     capacity: Option<u32>,
     free_at: Instant,
+    /// What the encoder takes for each image.
+    encoding: Duration,
     /// What it takes to have another encoder, and the size of the images of this
     /// one. A smaller image takes fewer bytes.
     opening: Duration,
@@ -180,6 +182,9 @@ struct Stage {
     skips_at: Option<Duration>,
     /// After a large image it saves on the next one, as the hardware at times.
     saves: bool,
+    /// Once they are smaller, each image takes what there is for one of 60 per
+    /// second, as those of the hardware when they are cheap for it.
+    fits: bool,
     /// Which image fails, counting them all.
     fails_at: Option<usize>,
     last_bytes: usize,
@@ -368,7 +373,8 @@ impl Works for Crew<'_> {
                 return Err(MediaError::EncoderStalled);
             }
         }
-        stage.pass(ENCODING);
+        let encoding = stage.encoding;
+        stage.pass(encoding);
         let elapsed = stage.now - stage.start;
         if stage.skips_at.take_if(|at| *at <= elapsed).is_some() {
             stage.skips = 12;
@@ -397,9 +403,10 @@ impl Works for Crew<'_> {
             None if keyframe => (picture.bytes, screen(0).repeats, 0),
             None => (picture.bytes, picture.repeats, picture.needs),
         };
-        let bytes = match stage.saves && stage.last_bytes > 10_000 {
-            true => bytes.min(1_500),
-            false => bytes,
+        let bytes = match () {
+            () if stage.saves && stage.last_bytes > 10_000 => bytes.min(1_500),
+            () if stage.fits && part < 1.0 => bytes.min(share),
+            () => bytes,
         };
         stage.last_bytes = bytes;
         stage.current = Some((picture.id, left, needs));
@@ -434,6 +441,7 @@ fn stage(events: impl IntoIterator<Item = (Duration, Event)>) -> Stage {
         leaving: 5 * MS,
         capacity: None,
         free_at: start,
+        encoding: ENCODING,
         opening: Duration::ZERO,
         size: SMALL,
         stalled_until: start,
@@ -446,6 +454,7 @@ fn stage(events: impl IntoIterator<Item = (Duration, Event)>) -> Stage {
         skips: 0,
         skips_at: None,
         saves: false,
+        fits: false,
         fails_at: None,
         last_bytes: 0,
         current: None,
@@ -992,156 +1001,27 @@ fn the_bitrate_changes_before_the_next_image() {
     }
 }
 
-// --- Images per second ---------------------------------------------------------
-
-/// The images that leave of a film like this one, once the estimate is steady.
-fn images_per_second(estimate: u32, every: Duration) -> f64 {
-    let film = (0..)
-        .map(|i| MS + every * i)
-        .take_while(|at| *at < 10 * SECOND);
-    let film = (0..).zip(film).map(|(i, at)| (at, Event::Shows(caret(i))));
-    let images = stage(film.chain([(MS, Event::Estimates(estimate))]))
-        .play()
-        .images();
-    let from = 6 * SECOND;
-    images.iter().filter(|(at, ..)| *at > from).count() as f64 / 4.0
-}
-
+/// Whatever the estimate, on monitors of 60 and 144 and with a film of 24.
 #[test]
-fn what_moves_has_as_many_images_as_the_network_can_take() {
-    for (estimate, most) in [(TEN_MBPS, 60.0), (4_000_000, 30.0), (1_000_000, 15.0)] {
-        // Monitors of 60 and 144 images per second, and films of 24 and 30.
-        for source in [60.0, 144.0, 30.0, 24.0] {
-            let fps = images_per_second(estimate, SECOND.div_f64(source));
-            let expected = f64::min(source, most);
-            assert!(
-                fps > expected * 0.8 && fps < expected * 1.03,
-                "{fps} of {source} at {estimate}"
-            );
-        }
-    }
-}
-
-#[test]
-fn what_changes_after_a_quiet_while_leaves_at_once() {
-    // The first ones of each estimate set the levels.
+fn what_fits_has_all_its_images_on_any_network() {
     for estimate in [TEN_MBPS, 4_000_000, 1_000_000] {
-        // A caret that blinks, and in between a click with two effects.
-        let blinks = (0..18).map(|i| (MS + 500 * MS * i, Event::Shows(caret(i))));
-        let clicks = (0..18).flat_map(|i| {
-            let at = 200 * MS + 507 * MS * i;
-            let effect = |after, n: u32| (at + after, Event::Shows(caret(100 * n + i)));
-            [effect(Duration::ZERO, 1), effect(30 * MS, 2)]
-        });
-        // One right after the first image of all.
-        let first = [(30 * MS, Event::Shows(caret(900)))];
-        let events = blinks.chain(clicks).chain(first);
-        let events: Vec<_> = events.chain([(MS, Event::Estimates(estimate))]).collect();
-        let shown: Vec<_> = events
-            .iter()
-            .filter_map(|(at, event)| match event {
-                Event::Shows(picture) => Some((*at, picture.id)),
-                _ => None,
-            })
-            .collect();
-        let images = stage(events).play().images();
-        for (at, id) in shown {
-            let left = images.iter().find(|(_, image, _)| *image == id);
-            let late = left.map(|(left, ..)| *left - at);
-            // What the image before it takes, at most.
+        for per_second in [60, 144, 24] {
+            let film = changes(MS..9 * SECOND, per_second, |id| Picture {
+                bytes: 400,
+                ..caret(id)
+            });
+            let count = 9 * per_second as usize;
+            let mut stage = stage(film.chain([(MS, Event::Estimates(estimate))]));
+            stage.leaving = MS;
+            stage.encoding = 3 * MS;
+            let images = stage.play().images();
+            let shown = images.iter().filter(|(.., again)| !again).count();
             assert!(
-                late.is_some_and(|late| late < 15 * MS),
-                "{id} at {estimate}: {late:?}"
+                shown.abs_diff(count) <= 1,
+                "{shown} of {count} at {estimate}"
             );
         }
     }
-}
-
-#[test]
-fn a_quiet_while_saves_one_turn_and_no_more() {
-    let film = (0..60).map(|i| (6 * SECOND + IMAGE_TIME * i, Event::Shows(caret(i))));
-    let mut stage = stage(film.chain([(MS, Event::Shows(caret(100)))]));
-    stage.bandwidth = Some(1_000_000);
-    let images = stage.play().images();
-    let moving = images.iter().filter(|(at, ..)| *at >= 6 * SECOND);
-    assert!((15..=17).contains(&moving.count()), "{images:?}");
-}
-
-#[test]
-fn images_that_come_at_irregular_times_do_not_wait() {
-    // As those of a monitor. Of these there is place for all, or for half.
-    let early = |i: u32| match i % 3 {
-        0 => 4 * MS,
-        _ => Duration::ZERO,
-    };
-    for (estimate, expected) in [(TEN_MBPS, 499), (4_000_000, 250)] {
-        let film = (1..500).map(|i| (IMAGE_TIME * i - early(i), Event::Shows(caret(i))));
-        let film = film.chain([(MS, Event::Estimates(estimate))]);
-        let images = stage(film).play().images();
-        let late = |(at, id, _): &(Duration, u32, bool)| *at - (IMAGE_TIME * *id - early(*id));
-        let latest = images.iter().map(late).max().unwrap();
-        assert!(images.len().abs_diff(expected) <= 1, "{}", images.len());
-        assert!(latest < MS, "{latest:?} at {estimate}");
-    }
-}
-
-#[test]
-fn a_keyframe_does_not_wait_for_its_turn() {
-    for i in 0..20 {
-        let asked = 6 * SECOND + 7 * MS * i;
-        let film = (0..600).map(|i| (IMAGE_TIME * i, Event::Shows(caret(i))));
-        let mut stage = stage(film.chain([(asked, Event::WantsKeyframe)]));
-        stage.bandwidth = Some(1_000_000);
-        let log = stage.play().log;
-        let left = log.iter().find_map(|(at, did)| match did {
-            Did::Encoded { keyframe: true, .. } if *at > SECOND => Some(*at),
-            _ => None,
-        });
-        let late = left.unwrap() - asked;
-        assert!(late <= IMAGE_TIME + 2 * MS, "{late:?}");
-    }
-}
-
-#[test]
-fn an_image_that_waits_for_its_turn_gives_way_to_a_newer_one() {
-    let mut stage = stage((0..600).map(|i| (IMAGE_TIME * i, Event::Shows(caret(i)))));
-    stage.bandwidth = Some(1_000_000);
-    let log = stage.play().log;
-    let ages = log.iter().filter_map(|(at, did)| match did {
-        Did::Encoded { age, .. } if *at > SECOND => Some(*age),
-        _ => None,
-    });
-    let oldest = ages.max().unwrap();
-    assert!(oldest < 2 * MS, "{oldest:?}");
-}
-
-#[test]
-fn the_last_image_of_something_that_moved_is_not_lost() {
-    for count in 2..20 {
-        let film = (0..count).map(|i| (IMAGE_TIME * i, Event::Shows(caret(i))));
-        let mut stage = stage(film);
-        stage.bandwidth = Some(1_000_000);
-        let images = stage.play().images();
-        let (at, id, _) = images.last().unwrap();
-        assert_eq!(*id, count - 1);
-        let late = *at - IMAGE_TIME * (count - 1);
-        assert!(late < SECOND / 15 + LEEWAY, "{late:?} after {count}");
-    }
-}
-
-#[test]
-fn the_levels_go_up_although_the_estimate_does_not_change() {
-    let film = (0..600).map(|i| (IMAGE_TIME * i, Event::Shows(caret(i))));
-    let raised = (SECOND, Event::Estimates(TEN_MBPS));
-    let mut stage = stage(film.chain([raised]));
-    stage.bandwidth = Some(1_000_000);
-    let images = stage.play().images();
-    let per_second = |second: u32| {
-        let is_then = |(at, ..): &&(Duration, u32, bool)| at.as_secs() == u64::from(second);
-        images.iter().filter(is_then).count()
-    };
-    assert!((14..=16).contains(&per_second(3)), "{}", per_second(3));
-    assert!((58..=61).contains(&per_second(7)), "{}", per_second(7));
 }
 
 // --- Size --------------------------------------------------------------------
@@ -1240,7 +1120,14 @@ fn images_that_are_skipped_or_take_little_do_not_end_a_movement() {
         skips.skips_at = Some(4 * SECOND);
         let mut saves = of(scrolled);
         saves.saves = true;
-        for (name, stage) in [("uneven", of(uneven)), ("skips", skips), ("saves", saves)] {
+        let mut fits = of(scrolled);
+        fits.fits = true;
+        for (name, stage) in [
+            ("uneven", of(uneven)),
+            ("skips", skips),
+            ("saves", saves),
+            ("fits", fits),
+        ] {
             let story = stage.play();
             let [(small_at, small), (back_at, back)] = story.resized()[..] else {
                 panic!("{:?}, {name} at {bps}", story.resized());
@@ -1362,9 +1249,21 @@ fn what_is_read_or_written_is_always_at_full_size() {
 
 #[test]
 fn something_small_that_goes_on_does_not_keep_the_images_small() {
+    // An encoder by software sharpens the rest of the page with an image that takes
+    // much, now and then.
+    let sharpens = |id: u32| match id % 10 {
+        0 => scrolled(id),
+        _ => caret(id),
+    };
     for (bps, smaller) in SCALED {
         // Somebody types right after, or there is an animation on the page.
-        for (per_second, picture) in [(8, letter as fn(u32) -> Picture), (60, caret), (2, caret)] {
+        for (per_second, picture) in [
+            (8, letter as fn(u32) -> Picture),
+            (60, caret),
+            (2, caret),
+            (60, sharpens),
+            (30, sharpens),
+        ] {
             let scroll = changes(SECOND..3 * SECOND, 60, scrolled);
             let then = changes(3 * SECOND..9 * SECOND, per_second, picture);
             let resized = on_a_line(bps, scroll.chain(then)).play().resized();
@@ -1403,7 +1302,11 @@ fn a_faster_network_has_everything_at_full_size() {
         assert_eq!(story.resized(), []);
     }
     // It turns out to be slower, and then so fast that everything fits.
-    let moving = changes(SECOND..25 * SECOND, 60, scrolled);
+    let simple = |id| Picture {
+        bytes: 30_000,
+        ..scrolled(id)
+    };
+    let moving = changes(SECOND..25 * SECOND, 60, simple);
     let estimates = [
         (5 * SECOND, 2_000_000),
         (8 * SECOND, 1_000_000),
@@ -1815,15 +1718,14 @@ fn a_protected_screen_shows_nothing_until_it_ends() {
 }
 
 #[test]
-fn a_protected_screen_forgets_the_image_that_waited_for_its_turn() {
-    for i in 0..20 {
-        let film = (0..360).map(|i| (IMAGE_TIME * i, Event::Shows(caret(i))));
-        let protects = (6 * SECOND + 3 * MS * i, Event::Protects(true));
-        let mut stage = stage(film.chain([protects]));
-        stage.bandwidth = Some(1_000_000);
+fn a_protected_screen_forgets_the_image_that_waited_for_the_line() {
+    for i in 0..60 {
+        let at = SECOND + 20 * MS * i;
+        let scroll = changes(SECOND..at, 60, scrolled);
+        let story = on_a_line(1_000_000, scroll.chain([(at, Event::Protects(true))])).play();
         // It only looks for changes, 20 times per second, and not all the time.
-        let looks = stage.play().count(7 * SECOND, |did| *did == Did::Looked);
-        assert!((50..80).contains(&looks), "{looks} looks in 3 s");
+        let looks = story.count(7 * SECOND, |did| *did == Did::Looked);
+        assert!((50..80).contains(&looks), "{looks} looks in 3 s, {i}");
     }
 }
 

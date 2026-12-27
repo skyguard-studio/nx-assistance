@@ -17,14 +17,11 @@ const WORTH_RAISING: f64 = 1.15;
 /// crate.
 pub const FIRST_ESTIMATE: u32 = 4_000_000;
 
-/// From which estimate on what moves may have so many images per second, and
-/// this scale.
-const LEVELS: [(u32, u32, f64); 4] = [
-    (6_000_000, 60, 1.0),
-    (3_000_000, 30, 1.0),
-    (1_500_000, 30, 0.75),
-    (0, 15, 0.5),
-];
+/// From which estimate on what moves may have this scale.
+///
+/// There is no limit of images per second. Those that fit cost nothing, and the
+/// others are already as few as the line lets through.
+const LEVELS: [(u32, f64); 3] = [(3_000_000, 1.0), (1_500_000, 0.75), (0, 0.5)];
 /// How long the estimate has to stay there before there may be more: it goes up
 /// and down all the time.
 const STEADY_FOR: Duration = Duration::from_secs(5);
@@ -32,8 +29,6 @@ const STEADY_FOR: Duration = Duration::from_secs(5);
 /// What to encode with.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StreamParams {
-    /// The most images per second of something that moves.
-    pub fps: u32,
     /// Of each side, for what moves so much that the network cannot keep up.
     pub scale: f64,
     pub bitrate_bps: u32,
@@ -67,9 +62,8 @@ impl QualityController {
 
     /// What there should be now.
     pub fn params(&self) -> StreamParams {
-        let (_, fps, scale) = LEVELS[self.level];
+        let (_, scale) = LEVELS[self.level];
         StreamParams {
-            fps,
             scale,
             bitrate_bps: self.bitrate_bps,
         }
@@ -88,7 +82,7 @@ impl QualityController {
 
     /// Down at once, and up to the best one where the estimate is steady.
     fn level(&mut self, bps: u32, now: Instant) -> usize {
-        for (since, (enough, ..)) in self.enough_since.iter_mut().zip(LEVELS) {
+        for (since, (enough, _)) in self.enough_since.iter_mut().zip(LEVELS) {
             *since = since.or(Some(now)).filter(|_| bps >= enough);
         }
         let is_steady =
@@ -110,7 +104,7 @@ impl QualityController {
 }
 
 fn level_for(estimate: u32) -> usize {
-    let is_enough = |(enough, ..): &(u32, u32, f64)| estimate >= *enough;
+    let is_enough = |(enough, _): &(u32, f64)| estimate >= *enough;
     LEVELS
         .iter()
         .position(is_enough)

@@ -180,14 +180,15 @@ struct Stage {
     skips: u32,
     /// When it skips twelve.
     skips_at: Option<Duration>,
-    /// After a large image it saves on the next one, as the hardware at times.
-    saves: bool,
+    /// After a large image it saves on so many of the next ones, as the hardware
+    /// at times. And on how many it still has to.
+    saves: u32,
+    saving: u32,
     /// Once they are smaller, each image takes what there is for one of 60 per
     /// second, as those of the hardware when they are cheap for it.
     fits: bool,
     /// Which image fails, counting them all.
     fails_at: Option<usize>,
-    last_bytes: usize,
     /// The image being repeated, how many times are left, and the bytes.
     current: Option<(u32, Option<u32>, usize)>,
     /// If the test looks at what arrives.
@@ -404,11 +405,14 @@ impl Works for Crew<'_> {
             None => (picture.bytes, picture.repeats, picture.needs),
         };
         let bytes = match () {
-            () if stage.saves && stage.last_bytes > 10_000 => bytes.min(1_500),
+            () if stage.saving > 0 => bytes.min(1_500),
             () if stage.fits && part < 1.0 => bytes.min(share),
             () => bytes,
         };
-        stage.last_bytes = bytes;
+        stage.saving = match bytes > 10_000 {
+            true => stage.saves,
+            false => stage.saving.saturating_sub(1),
+        };
         stage.current = Some((picture.id, left, needs));
         Ok(Some(Encoded {
             frame: EncodedFrame {
@@ -453,10 +457,10 @@ fn stage(events: impl IntoIterator<Item = (Duration, Event)>) -> Stage {
         hardware: true,
         skips: 0,
         skips_at: None,
-        saves: false,
+        saves: 0,
+        saving: 0,
         fits: false,
         fails_at: None,
-        last_bytes: 0,
         current: None,
         session: None,
         log: Vec::new(),
@@ -1119,7 +1123,7 @@ fn images_that_are_skipped_or_take_little_do_not_end_a_movement() {
         let mut skips = of(scrolled);
         skips.skips_at = Some(4 * SECOND);
         let mut saves = of(scrolled);
-        saves.saves = true;
+        saves.saves = 1;
         let mut fits = of(scrolled);
         fits.fits = true;
         for (name, stage) in [
@@ -1136,6 +1140,11 @@ fn images_that_are_skipped_or_take_little_do_not_end_a_movement() {
             assert!(small_at < 2 * SECOND, "{small_at:?}, {name} at {bps}");
             assert!(back_at > 8 * SECOND, "{back_at:?}, {name} at {bps}");
         }
+        // To get smaller, not even two in a row matter.
+        let mut saves = of(scrolled);
+        saves.saves = 2;
+        let resized = saves.play().resized();
+        assert!(resized[0].0 < 2 * SECOND, "{resized:?} at {bps}");
     }
 }
 
@@ -1204,7 +1213,7 @@ fn what_is_read_or_written_is_always_at_full_size() {
     for bps in [2_500_000, 1_000_000, 300_000] {
         let blinks = || changes(all.clone(), 2, caret);
         // Once there is an encoder. What comes later does not take its place.
-        let page = || [(SECOND, Event::Shows(page(1)))];
+        let new_page = || [(SECOND, Event::Shows(page(1)))];
         let later = 1_100 * MS..10 * SECOND;
         let steps = (0..5).flat_map(|i| {
             // One step of the wheel moves the page for 200 ms.
@@ -1220,7 +1229,7 @@ fn what_is_read_or_written_is_always_at_full_size() {
             ("letters", changes(all.clone(), 8, letter).collect()),
             (
                 "letters on a new page",
-                page()
+                new_page()
                     .into_iter()
                     .chain(changes(later.clone(), 8, letter))
                     .collect(),
@@ -1228,9 +1237,16 @@ fn what_is_read_or_written_is_always_at_full_size() {
             // Something turns while it loads.
             (
                 "an animation on a new page",
-                page()
+                new_page()
                     .into_iter()
                     .chain(changes(later.clone(), 60, caret))
+                    .collect(),
+            ),
+            // Something always turns, and there is a new page now and then.
+            (
+                "pages with an animation",
+                changes(all.clone(), 60, caret)
+                    .chain([1, 4, 7].map(|at| (at * SECOND, Event::Shows(page(at)))))
                     .collect(),
             ),
             ("pages", changes(all.clone(), 1, scrolled).collect()),
@@ -1243,6 +1259,50 @@ fn what_is_read_or_written_is_always_at_full_size() {
             }
             let story = on_a_line(bps, events).play();
             assert_eq!(story.resized(), [], "{name} at {bps}");
+        }
+    }
+}
+
+/// They are large too, but nothing moves: somebody types, and the technician
+/// lost something.
+#[test]
+fn keyframes_are_not_a_movement() {
+    for (bps, _) in SCALED {
+        for i in 0..80 {
+            let events = [
+                (SECOND, Event::Shows(page(1))),
+                (4 * SECOND, Event::WantsKeyframe),
+                (4_400 * MS, Event::WantsKeyframe),
+                (4 * SECOND + 20 * MS * i, Event::Shows(letter(2))),
+            ];
+            let resized = on_a_line(bps, events).play().resized();
+            assert_eq!(resized, [], "{i} at {bps}");
+        }
+    }
+}
+
+/// Also the last one, after which nothing else comes. If everything stopped while
+/// the images were getting smaller, it does wait for the encoder of the full size.
+#[test]
+fn an_image_that_waited_for_the_line_leaves_as_soon_as_it_is_free() {
+    for (bps, _) in SCALED {
+        for i in 0..60 {
+            let end = SECOND + SECOND / 60 * i + MS;
+            let story = on_a_line(bps, changes(SECOND..end, 60, scrolled)).play();
+            let mut ready_at = Duration::ZERO;
+            for (at, did) in &story.log {
+                match did {
+                    Did::Ready => ready_at = *at,
+                    Did::Opened(..) => ready_at = *at + 240 * MS,
+                    Did::Encoded {
+                        again: false, age, ..
+                    } => {
+                        let waited = *at - ready_at.max(*at - *age);
+                        assert!(waited < 5 * MS, "{waited:?} at {at:?}, {i} at {bps}");
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 }
@@ -1720,9 +1780,11 @@ fn a_protected_screen_shows_nothing_until_it_ends() {
 #[test]
 fn a_protected_screen_forgets_the_image_that_waited_for_the_line() {
     for i in 0..60 {
-        let at = SECOND + 20 * MS * i;
-        let scroll = changes(SECOND..at, 60, scrolled);
-        let story = on_a_line(1_000_000, scroll.chain([(at, Event::Protects(true))])).play();
+        // The line is still busy when it starts, with one more image or without.
+        let end = SECOND + SECOND / 60 * i + MS;
+        let scroll = changes(SECOND..end, 60, scrolled);
+        let protects = (end + 100 * MS, Event::Protects(true));
+        let story = on_a_line(1_000_000, scroll.chain([protects])).play();
         // It only looks for changes, 20 times per second, and not all the time.
         let looks = story.count(7 * SECOND, |did| *did == Did::Looked);
         assert!((50..80).contains(&looks), "{looks} looks in 3 s, {i}");

@@ -448,6 +448,32 @@ async fn readiness_follows_the_connection() {
     assert!(finish(thread::spawn(move || video.wait_ready())).await);
 }
 
+/// They leave by the same line, and at once.
+#[tokio::test]
+async fn messages_take_the_place_of_video() {
+    let _turn = turn().await;
+    let (host, _technician) = connect(LOOPBACK).await;
+    let video = host.video_sender();
+    assert!(finish(thread::spawn(move || video.wait_ready())).await);
+    // They take 300 ms of what there is for video.
+    for _ in 0..8 {
+        host.send(Channel::Control, vec![b' '; MAX_CHANNEL_BYTES])
+            .unwrap();
+    }
+    let start = Instant::now();
+    while host.ready_for_video() {
+        assert!(start.elapsed() < PATIENCE, "they do not count");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let busy_since = Instant::now();
+    while !host.ready_for_video() {
+        assert!(start.elapsed() < PATIENCE, "it never leaves room");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let busy = busy_since.elapsed();
+    assert!(busy > Duration::from_millis(150), "{busy:?}");
+}
+
 #[tokio::test]
 async fn discarded_frames_leave_room_for_the_next() {
     let _turn = turn().await;

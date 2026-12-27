@@ -163,6 +163,15 @@ impl VideoTrack {
         self.budget.set_estimate(now, estimate);
     }
 
+    /// So many bytes of something else are about to leave.
+    ///
+    /// `rtc` sends them at once and apart from the video. On top of it, a large
+    /// shape of the cursor queues in a slow network, which then seems to have
+    /// less capacity: with an animated one it went from 1 Mbps to 430 kbps.
+    pub(crate) fn make_room(&mut self, now: Instant, bytes: usize) {
+        self.budget.spend(now, bytes);
+    }
+
     /// The technician cannot decode what it gets.
     pub(crate) fn want_keyframe(&mut self) {
         self.gate.keyframe_wanted = true;

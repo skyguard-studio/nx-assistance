@@ -726,13 +726,13 @@ impl<'a> Connection<'a> {
         if !self.connected {
             return Ok(false);
         }
-        Ok(self.send_message()
+        Ok(self.send_message(now)
             || self
                 .video
                 .send_waiting(now, &mut self.rtc, &self.shared.video)?)
     }
 
-    fn send_message(&mut self) -> bool {
+    fn send_message(&mut self, now: Instant) -> bool {
         for channel in Channel::ALL {
             let Some(id) = self.channels[channel as usize] else {
                 continue;
@@ -747,6 +747,7 @@ impl<'a> Connection<'a> {
             };
             match writer.write(true, message) {
                 Ok(true) => {
+                    self.video.make_room(now, message.len());
                     messages.pop_front();
                     return true;
                 }

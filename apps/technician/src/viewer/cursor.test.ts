@@ -317,13 +317,20 @@ describe("with control", () => {
     expect(remote()).toBeNull();
   });
 
-  test("dragging out of the image it goes on at its edge", () => {
+  test("dragging out of the image it is the normal arrow, also if it is hidden there", () => {
     const cursor = open();
     cursor.hear(shape(0, 7));
     cursor.hear(position(0, { x: 65535, y: 32768 }));
-    point(1200, 320, "pointermove", 1);
+    point(1000, 320, "pointermove", 1);
     ready();
     expect([own(), remote()]).toEqual([7, null]);
+    point(1200, 320, "pointermove", 1);
+    expect([own(), remote()]).toEqual(["", null]);
+    cursor.hear(position(0, { x: 65535, y: 32768 }, false));
+    expect([own(), remote()]).toEqual(["", null]);
+    // Back over it, at the same place for the client PC.
+    point(1059, 320, "pointermove", 1);
+    expect(own()).toBe("none");
   });
 
   test("one that does not follow is seen after a second", () => {
@@ -597,6 +604,104 @@ describe("the one drawn over the image does not leave it", () => {
     expect([whole().left, whole().right]).toEqual([1057, 1073]);
     expect([seen().left, seen().right]).toEqual([1057, 1060]);
     expect(seen().bottom - seen().top).toBeCloseTo(16);
+  });
+});
+
+/** Nor does the one that this PC paints, which the browser does not cut. */
+describe("the shape that the pointer takes does not leave the image", () => {
+  /** What the pointer would cover on the page, with the shape that it has. */
+  function covered(x: number, y: number) {
+    const [, url, hotX, hotY] = /^url\("(.*?)"\) (\d+) (\d+), default$/.exec(video.style.cursor)!;
+    const { width, height } = urls.get(url!)!;
+    const [left, top] = [x - Number(hotX), y - Number(hotY)];
+    return { left, top, right: left + width, bottom: top + height };
+  }
+
+  const AREA = { left: 340, top: 20, right: 880, bottom: 560 };
+  const isInside = (box: typeof AREA) =>
+    box.left >= AREA.left && box.top >= AREA.top && box.right <= AREA.right && box.bottom <= AREA.bottom;
+
+  test.each([
+    [1, 0],
+    [1, 1],
+    [1920, 0],
+    [1920, 1],
+  ])("for a screen of %i, with %i buttons held", (screenW, buttons) => {
+    const cursor = open();
+    // With bands at both sides.
+    video.box = { left: 10, top: 20, width: 1200, height: 540 };
+    Object.assign(video, { videoWidth: 1000, videoHeight: 1000 });
+    for (const [hotX, hotY] of [[0, 0], [47, 0], [0, 47], [47, 47], [20, 24]] as const) {
+      cursor.hear(shape(0, 7, { w: 48, h: 48, hotX, hotY }));
+      cursor.hear(position(0, CENTRE, true, screenW));
+      point(610, 290, "pointermove", buttons);
+      ready();
+      const middle = covered(610, 290);
+      expect(own()).toBe(7);
+      let [worn, normal] = [0, 0];
+      for (let x = -200; x <= 1400; x += 9) {
+        for (let y = -200; y <= 800; y += 9) {
+          point(x, y, "pointermove", buttons);
+          const box = {
+            left: middle.left + x - 610,
+            top: middle.top + y - 290,
+            right: middle.right + x - 610,
+            bottom: middle.bottom + y - 290,
+          };
+          const isOn = isInside({ left: x, top: y, right: x, bottom: y });
+          expect(own()).toBe(isInside(box) && isOn ? 7 : "");
+          if (own() === 7) worn++;
+          else normal++;
+        }
+      }
+      expect(worn).toBeGreaterThan(1000);
+      expect(normal).toBeGreaterThan(1000);
+    }
+  });
+
+  test("it is looked at again when something else changes", () => {
+    const cursor = open();
+    cursor.hear(shape(0, 7));
+    cursor.hear(position(0));
+    // Its 16 pixels end one before the right edge.
+    point(1045, 320);
+    ready();
+    expect(own()).toBe(7);
+    // A larger one does not fit there.
+    cursor.hear(position(0, CENTRE, true, 960));
+    ready();
+    expect(own()).toBe("");
+    cursor.hear(position(0));
+    ready();
+    expect(own()).toBe(7);
+    // Nor one whose hot spot is further to the left.
+    cursor.hear(shape(1, 8, { w: 32, h: 32, hotX: 0, hotY: 6 }));
+    cursor.hear(position(1));
+    ready();
+    expect(own()).toBe("");
+    cursor.hear(position(0));
+    expect(own()).toBe(7);
+    // The image moves away under it.
+    video.box = { left: 90, top: 50, width: 960, height: 540 };
+    resized();
+    expect(own()).toBe("");
+  });
+
+  test("the one before stays until the next is ready, but not over the edge", () => {
+    const cursor = open();
+    cursor.hear(shape(0, 7));
+    cursor.hear(position(0));
+    point(...MIDDLE);
+    ready();
+    cursor.hear(shape(1, 8));
+    cursor.hear(position(1));
+    expect(own()).toBe(7);
+    point(1055, 320);
+    expect(own()).toBe("");
+    point(...MIDDLE);
+    expect(own()).toBe(7);
+    ready();
+    expect(own()).toBe(8);
   });
 });
 

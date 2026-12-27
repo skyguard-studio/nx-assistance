@@ -1,4 +1,4 @@
-import { type Area, type Position, areaOf, pointAt, positionAt } from "./area";
+import { type Area, type Point, type Position, areaOf, pointAt, positionAt } from "./area";
 import { type CursorPosition, type CursorShape, decodeCursor } from "./peer";
 
 /** The largest side of a cursor on the page. Browsers accept no more for CSS, and
@@ -14,18 +14,19 @@ const NEARBY = 3;
  * where the technician has come back to. */
 const ARRIVES_WITHIN_MS = 200;
 
-/** A shape that came from the client PC, and how it was drawn for CSS. */
-type Shape = CursorShape & {
-  scale?: number;
-  url?: string;
-  css?: string;
-};
+/** A shape that came from the client PC, and the size that it was encoded for. */
+type Shape = CursorShape & { scale?: number; worn?: Worn };
+
+/** An image for the cursor of this PC, with its hot spot. */
+type Worn = { url: string; hotX: number; hotY: number; width: number; height: number };
 
 /**
  * Shows the cursor of the client PC.
  *
  * With control, the cursor of this PC takes its shape over the image, so it moves
- * without waiting for anything. The one of the client PC is drawn over the image
+ * without waiting for anything. It is the normal arrow where that shape would come
+ * out of the image: the browser would not cut it, and what the client PC sends
+ * must not be painted over the app. The one of the client PC is drawn over the image
  * where it is if the technician has no control or is somewhere else, and also if
  * it is not where the technician has left theirs: somebody else moves it, or it
  * does not obey. Not while the technician moves, as it always comes behind.
@@ -51,8 +52,12 @@ export class ViewerCursor {
   #isEncoding = false;
   /** What the client PC said last. */
   #remote: CursorPosition | undefined;
+  /** Where the pointer of this PC is on the page, if the video hears of it. */
+  #pointer: Point | null = null;
   /** Where the technician points to, if it is on the image. */
   #own: Position | null = null;
+  /** The last one that there was. */
+  #worn: Worn | undefined;
   /** The technician has just moved, and the client PC may not have followed yet. */
   #following = false;
   #patience: ReturnType<typeof setTimeout> | undefined;
@@ -72,10 +77,10 @@ export class ViewerCursor {
     const { signal } = this.#stopping;
     if (this.#control) {
       for (const type of ["pointerdown", "pointermove", "pointerup"] as const) {
-        video.addEventListener(type, (e) => this.#onPointer(positionAt(e, video, e.buttons !== 0)), { signal });
+        video.addEventListener(type, (e) => this.#onPointer(e, positionAt(e, video, e.buttons !== 0)), { signal });
       }
       for (const type of ["pointerleave", "pointercancel"] as const) {
-        video.addEventListener(type, () => this.#onPointer(null), { signal });
+        video.addEventListener(type, () => this.#onPointer(null, null), { signal });
       }
     }
     // The size of the video on the page, that of its images, and the window.
@@ -112,12 +117,14 @@ export class ViewerCursor {
     this.#remote = undefined;
   }
 
-  #onPointer(own: Position | null): void {
+  #onPointer(pointer: Point | null, own: Position | null): void {
+    this.#pointer = pointer && { clientX: pointer.clientX, clientY: pointer.clientY };
     // The browser also says that it moves when it is the page that has changed.
-    if (own?.x === this.#own?.x && own?.y === this.#own?.y) return;
-    this.#own = own;
-    this.#following = own !== null;
-    this.#waitFor(FOLLOWS_WITHIN_MS);
+    if (own?.x !== this.#own?.x || own?.y !== this.#own?.y) {
+      this.#own = own;
+      this.#following = own !== null;
+      this.#waitFor(FOLLOWS_WITHIN_MS);
+    }
     this.#show();
   }
 
@@ -136,9 +143,10 @@ export class ViewerCursor {
     const isTogether = this.#own !== null && this.#isNearby(remote, this.#own);
     if (isTogether && this.#following) this.#waitFor(ARRIVES_WITHIN_MS);
     const isOwn = isTogether || this.#following;
-    if (this.#own === null) this.#video.style.cursor = "";
-    else if (!remote.visible && isOwn) this.#video.style.cursor = "none";
-    else if (shape) this.#dress(shape, remote.screenW);
+    if (shape && this.#own !== null) this.#encode(shape, remote.screenW);
+    // Until it is ready it goes on with the one that it had.
+    this.#worn = shape?.worn ?? this.#worn;
+    this.#video.style.cursor = this.#cssOf(this.#worn, !remote.visible && isOwn);
     this.#draw(remote.visible && !isOwn ? shape : undefined, remote);
   }
 
@@ -174,32 +182,45 @@ export class ViewerCursor {
     });
   }
 
-  /** Gives that shape to the cursor of this PC. */
-  #dress(shape: Shape, screenW: number): void {
-    // Until it is ready it goes on with the one that it had.
-    if (shape.css) this.#video.style.cursor = shape.css;
+  /** What the cursor of this PC is where it is now. Only the normal arrow may be
+   * out of the image, also while a button is held. */
+  #cssOf(worn: Worn | undefined, isHidden: boolean): string {
+    if (!this.#pointer) return "";
+    const { clientX, clientY } = this.#pointer;
+    const area = areaOf(this.#video);
+    if (!isWithin(area, { left: clientX, top: clientY, width: 0, height: 0 })) return "";
+    if (isHidden) return "none";
+    if (!worn) return "";
+    const { url, hotX, hotY, width, height } = worn;
+    if (!isWithin(area, { left: clientX - hotX, top: clientY - hotY, width, height })) return "";
+    return `url("${url}") ${hotX} ${hotY}, default`;
+  }
+
+  /** Makes that shape ready for the cursor of this PC. */
+  #encode(shape: Shape, screenW: number): void {
     const scale = this.#scaleOf(shape, screenW);
     // At the end of the one that is being encoded it comes back here.
     if (!(scale > 0) || scale === shape.scale || this.#isEncoding) return;
-    const { w, h, hotX, hotY } = shape;
+    const { w, h } = shape;
     const image = document.createElement("canvas");
     paint(image, shape);
     const scaled = document.createElement("canvas");
-    scaled.width = Math.max(1, Math.round(w * scale));
-    scaled.height = Math.max(1, Math.round(h * scale));
-    scaled.getContext("2d")!.drawImage(image, 0, 0, scaled.width, scaled.height);
+    const width = (scaled.width = Math.max(1, Math.round(w * scale)));
+    const height = (scaled.height = Math.max(1, Math.round(h * scale)));
+    scaled.getContext("2d")!.drawImage(image, 0, 0, width, height);
+    const hotX = Math.min(Math.floor(shape.hotX * scale), width - 1);
+    const hotY = Math.min(Math.floor(shape.hotY * scale), height - 1);
     this.#isEncoding = true;
     scaled.toBlob((blob) => {
       this.#isEncoding = false;
       // Meanwhile there may be another shape in its slot.
       if (this.#shapes.includes(shape)) {
-        forget(shape);
         // Also if it could not be: it would not be the next time either.
         shape.scale = scale;
-        shape.url = blob ? URL.createObjectURL(blob) : undefined;
-        const x = Math.min(Math.floor(hotX * scale), scaled.width - 1);
-        const y = Math.min(Math.floor(hotY * scale), scaled.height - 1);
-        shape.css = shape.url && `url("${shape.url}") ${x} ${y}, default`;
+        if (blob) {
+          forget(shape);
+          shape.worn = { url: URL.createObjectURL(blob), hotX, hotY, width, height };
+        }
       }
       this.#show();
     });
@@ -213,6 +234,12 @@ function paint(canvas: HTMLCanvasElement, { w, h, rgba }: CursorShape): void {
   canvas.getContext("2d")!.putImageData(new ImageData(rgba, w, h), 0, 0);
 }
 
+/** Not either if one of them is not a number. */
+function isWithin(area: Area, { left, top, width, height }: Area): boolean {
+  const [right, bottom] = [area.left + area.width, area.top + area.height];
+  return left >= area.left && top >= area.top && left + width <= right && top + height <= bottom;
+}
+
 function lay({ style }: HTMLElement, { left, top, width, height }: Area): void {
   style.left = `${left}px`;
   style.top = `${top}px`;
@@ -222,5 +249,5 @@ function lay({ style }: HTMLElement, { left, top, width, height }: Area): void {
 
 /** Lets go of the image that CSS had. */
 function forget(shape: Shape | undefined): void {
-  if (shape?.url) URL.revokeObjectURL(shape.url);
+  if (shape?.worn) URL.revokeObjectURL(shape.worn.url);
 }

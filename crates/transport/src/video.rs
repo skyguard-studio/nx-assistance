@@ -17,6 +17,9 @@ use tokio::sync::Notify;
 const VIDEO_SHARE: f64 = 0.85;
 /// How far ahead of that share a frame may go, since their sizes vary.
 const VIDEO_SLACK: Duration = Duration::from_millis(40);
+/// The most that messages may hold each image back. Many at once would stop the
+/// video for seconds.
+const MESSAGES_HOLD_VIDEO: Duration = Duration::from_millis(250);
 /// Least time between two requests for a keyframe, as they are expensive and
 /// the technician can cause them.
 const KEYFRAME_REQUEST_SPACING: Duration = Duration::from_millis(100);
@@ -169,7 +172,7 @@ impl VideoTrack {
     /// shape of the cursor queues in a slow network, which then seems to have
     /// less capacity: with an animated one it went from 1 Mbps to 430 kbps.
     pub(crate) fn make_room(&mut self, now: Instant, bytes: usize) {
-        self.budget.spend(now, bytes);
+        self.budget.make_room(now, bytes);
     }
 
     /// The technician cannot decode what it gets.
@@ -251,6 +254,8 @@ struct VideoBudget {
     rate: f64,
     /// When all that was sent fits in the share.
     paid_at: Option<Instant>,
+    /// How much of that is for the messages since the last frame.
+    held: Duration,
 }
 
 impl VideoBudget {
@@ -258,6 +263,7 @@ impl VideoBudget {
         Self {
             rate: Self::share_of(estimate),
             paid_at: None,
+            held: Duration::ZERO,
         }
     }
 
@@ -280,8 +286,24 @@ impl VideoBudget {
         self.paid_at.map(|at| at - VIDEO_SLACK)
     }
 
+    /// For messages.
+    fn make_room(&mut self, now: Instant, bytes: usize) {
+        let time = self.time_of(bytes).min(MESSAGES_HOLD_VIDEO - self.held);
+        self.held += time;
+        self.owe(now, time);
+    }
+
+    /// For a frame.
     fn spend(&mut self, now: Instant, bytes: usize) {
-        let time = Duration::from_secs_f64(bytes as f64 * 8.0 / self.rate);
+        self.held = Duration::ZERO;
+        self.owe(now, self.time_of(bytes));
+    }
+
+    fn time_of(&self, bytes: usize) -> Duration {
+        Duration::from_secs_f64(bytes as f64 * 8.0 / self.rate)
+    }
+
+    fn owe(&mut self, now: Instant, time: Duration) {
         self.paid_at = Some(self.paid_at.map_or(now, |at| at.max(now)) + time);
     }
 }
@@ -488,6 +510,24 @@ mod tests {
         // Time without video is not saved up.
         budget.spend(start + 1000 * MS, 10_625);
         assert_eq!(budget.open_at(), Some(start + 1100 * MS - VIDEO_SLACK));
+    }
+
+    #[test]
+    fn messages_hold_the_video_back_only_for_a_while() {
+        let mut budget = VideoBudget::new(Bitrate::mbps(1));
+        let start = Instant::now();
+        budget.make_room(start, 10_625);
+        assert_eq!(budget.open_at(), Some(start + 100 * MS - VIDEO_SLACK));
+        // However many there are, until an image leaves.
+        for _ in 0..2 {
+            budget.make_room(start, 1_000_000);
+            let most = start + MESSAGES_HOLD_VIDEO - VIDEO_SLACK;
+            assert_eq!(budget.open_at(), Some(most));
+        }
+        let start = start + MESSAGES_HOLD_VIDEO;
+        budget.spend(start, 10_625);
+        budget.make_room(start, 10_625);
+        assert_eq!(budget.open_at(), Some(start + 200 * MS - VIDEO_SLACK));
     }
 
     #[test]

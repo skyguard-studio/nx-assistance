@@ -488,14 +488,15 @@ Con la pantalla quieta no se codifica ni se envía nada, solo se mira cada 1 ms 
 - El uso del procesador no incluye el de la placa de video, ni se midió con el codificador de Windows.
 - El escritorio de esta PC nunca está quieto: otro programa cambia un cuadro de 10 × 10 píxeles unas 11 veces por segundo. Por eso la pantalla quieta se midió tapándolo. Sin taparlo nunca se deja de enviar (última fila de la tabla).
 
-## Tarea 10: calidad según la red y cursor (26 de diciembre de 2026)
+## Tarea 10: calidad según la red y cursor (26 y 27 de diciembre de 2026)
 
-**Veredicto: ningún perfil empeora más de un 10 %, y en una red lenta lo que se mueve sin parar deja de ser una serie de fotos.** El p95 de `lan` es de 82 a 83 ms (meta: 100) con 57 fps (meta: 55) y el de `internet`, de 122 a 135 (meta: 140). Con 1 Mbps, un texto que se desplaza pasa de unas 2 imágenes por segundo a entre 6 y 8. Dos metas no se cumplen siempre: a 1 Mbps el tamaño menor tarda de 1,2 a 1,8 s en llegar (meta: 1 s), y por hardware, con una película con ruido, el cambio deja hasta 364 ms entre dos imágenes (meta: 300).
+**Veredicto: ningún perfil empeora más de un 10 %, y en una red lenta lo que se mueve sin parar deja de ser una serie de fotos.** El p95 de `lan` es de 82 a 83 ms (meta: 100) con 57 fps (meta: 55) y el de `internet`, de 122 a 135 (meta: 140). Con 1 Mbps, un texto que se desplaza pasa de unas 2 imágenes por segundo a entre 6 y 8. Dos metas no se cumplen siempre: a 1 Mbps el tamaño menor tarda de 0,9 a 1,8 s en llegar (meta: 1 s), y por hardware, con una película con ruido, el cambio deja hasta 361 ms entre dos imágenes (meta: 300).
 
 ### Condiciones
 
-- El mismo equipo y monitor de la Tarea 8c. Release, 200 muestras por ejecución, de a una y alternando "antes" (`a9d64e4`) y "después". Con el procesador casi siempre al 1 o 2 % antes de cada ejecución, y sin nadie usando el equipo salvo en tres, en las que alguien lo tocó mientras medía: `internet` después 2, `loss` después 2 y `software` antes 2.
+- El mismo equipo y monitor de la Tarea 8c. Release, 200 muestras por ejecución, de a una y alternando "antes" (`a9d64e4`) y "después". Con el procesador casi siempre al 1 o 2 % antes de cada ejecución, y sin nadie usando el equipo salvo en tres, en las que alguien lo tocó mientras medía: `internet` después 2, `software` antes 2 y `slow` después 1.
 - La sonda tiene un perfil más, `slow`: una red simulada de 1,5 Mbps y 40 ms. Se puso también en el "antes".
+- `loss` y `slow` "después" son del código final, tres ejecuciones de cada uno, medidas aparte y alternando con el código que limitaba las imágenes por segundo (`46c0d8a`), que está más abajo. Los otros tres perfiles se midieron con ese código: su estimación queda en 6 Mbps o más casi todo el tiempo, y ahí no había límite. `lan` se repitió una vez con el código final: p95 de 82,9 ms con 57,2 fps.
 
 ### Antes y después
 
@@ -521,10 +522,9 @@ Con la pantalla quieta no se codifica ni se envía nada, solo se mira cada 1 ms 
 | `loss` antes 2 | 116,4 / 164,3 / 642,4 | 85,0 / 127,2 / 343,4 | 0,2 % | 44,5 | 122 | 4,00 | 53 | 21,7 |
 | `loss` antes 3 | 122,8 / 239,0 / 605,5 | 87,5 / 149,4 / 343,6 | 0,2 % | 39,4 | 123 | 4,00 | 55 | 20,2 |
 | `loss` antes 4 | 121,2 / 218,8 / 820,3 | 89,0 / 148,3 / 250,7 | 0 % | 41,3 | 123 | 4,00 | 55 | 21,6 |
-| `loss` después 1 | 120,4 / 183,1 / 629,8 | 87,8 / 130,2 / 243,1 | 0 % | 42,6 | 123 | 4,18 | 53 | 22,8 |
-| `loss` después 2 | 121,8 / 165,8 / 622,8 | 89,0 / 147,0 / 436,4 | 0,5 % | 42,7 | 110 | 4,20 | 53, 98 | 22,0 |
-| `loss` después 3 | 120,6 / 197,5 / 943,4 | 90,0 / 162,3 / 357,4 | 0,5 % | 37,1 | 124 | 4,01 | 55 | 21,2 |
-| `loss` después 4 | 120,8 / 218,0 / 820,8 | 91,5 / 168,2 / 467,2 | 0,9 % | 39,5 | 124 | 4,06 | 55, 170 | 22,1 |
+| `loss` después 1 | 116,3 / 196,6 / 696,0 | 86,3 / 142,9 / 427,9 | 0,9 % | 41,0 | 123 | 4,20 | 53, 131 | 19,9 |
+| `loss` después 2 | 120,1 / 175,7 / 640,1 | 86,6 / 136,0 / 685,2 | 0,9 % | 42,4 | 124 | 4,20 | 53, 133 | 20,4 |
+| `loss` después 3 | 119,9 / 259,5 / 969,5 | 86,8 / 160,1 / 557,1 | 1,3 % | 40,9 | 125 | 4,20 | 53, 132, 132 | 20,8 |
 | `software` antes 1 | 63,0 / 80,8 / 83,9 | 54,5 / 71,7 / 89,6 | 0 % | 57,3 | 133 | 4,00 | 96 | 20,4 |
 | `software` antes 2 | 66,1 / 82,9 / 92,6 | 56,3 / 75,5 / 93,2 | 0 % | 56,4 | 148 | 4,00 | 97 | 21,7 |
 | `software` antes 3 | 65,2 / 82,8 / 83,6 | 56,2 / 73,5 / 92,1 | 0 % | 57,8 | 134 | 4,00 | 94 | 21,7 |
@@ -537,37 +537,103 @@ Con la pantalla quieta no se codifica ni se envía nada, solo se mira cada 1 ms 
 | `slow` antes 2 | 299,7 / 333,9 / 355,1 | 247,6 / 279,3 / 355,7 | 43,2 % | 45,3 | 293 | 0,45 | 55 | 155,0 |
 | `slow` antes 3 | 290,9 / 331,2 / 422,3 | 233,6 / 269,4 / 389,1 | 17,4 % | 47,0 | 289 | 0,22 | 55 | 139,0 |
 | `slow` antes 4 | 346,5 / 385,5 / 414,6 | 290,2 / 323,1 / 397,2 | 93,1 % | 47,2 | 512 | 0,23 | 55 | 193,2 |
-| `slow` después 1 | 304,9 / 340,3 / 364,7 | 249,4 / 285,2 / 335,5 | 49,2 % | 15,0 | 282 | 0,13 | 55 | 134,5 |
-| `slow` después 2 | 283,3 / 332,1 / 350,9 | 232,9 / 272,4 / 372,5 | 25,9 % | 15,0 | 291 | 0,11 | 55 | 114,8 |
-| `slow` después 3 | 287,9 / 334,5 / 376,0 | 233,1 / 274,8 / 329,2 | 26,7 % | 15,0 | 298 | 0,28 | 55 | 115,6 |
-| `slow` después 4 | 299,1 / 340,8 / 359,5 | 242,0 / 278,6 / 303,8 | 38,2 % | 15,0 | 524 | 1,08 | 55 | 123,6 |
+| `slow` después 1 | 301,2 / 344,3 / 390,6 | 248,3 / 295,2 / 401,0 | 47 % | 46,2 | 518 | 0,21 | 53 | 157,3 |
+| `slow` después 2 | 288,8 / 341,5 / 384,4 | 234,3 / 280,5 / 395,8 | 25,5 % | 46,2 | 269 | 0,18 | 53 | 143,7 |
+| `slow` después 3 | 312,3 / 350,0 / 376,5 | 254,7 / 289,1 / 348,4 | 60,5 % | 47,9 | 278 | 0,24 | 53 | 164,0 |
 
-En ms. Los promedios de los cuatro p95: `lan`, de 86 a 83; `internet`, de 134 a 127; `loss`, de 198 a 191; `software`, de 82 a 82; `slow`, de 347 a 337. Las dos primeras ejecuciones de "después" de cada perfil, menos `slow`, son de antes de la última corrección, que solo afecta a redes de menos de 3 Mbps.
+En ms. Los promedios de los p95 de los clics: `lan`, de 86 a 83; `internet`, de 134 a 127; `loss`, de 198 a 211; `software`, de 82 a 82; `slow`, de 347 a 345. El de `loss` cambia mucho de una ejecución a otra, de 155 a 280 entre todas las que se hicieron con un código u otro: con 200 clics y un 5 % de paquetes perdidos, cae justo en el borde de los que tocan una pérdida. Las dos primeras ejecuciones de "después" de `lan`, `internet` y `software` son de antes de otra corrección, que solo afecta a redes de menos de 3 Mbps.
 
-- **`slow`**: el retraso no cambia, porque aquí casi todo es la espera de la red y de WebView2. Las imágenes por segundo bajan de 46 a 15, el límite para menos de 1,5 Mbps. Lo que mueve la sonda es pequeño y habría cabido entero: es lo que cuesta la tabla de abajo con algo liviano.
-- **`loss`**: tras una pérdida la estimación puede quedarse cerca de 4 a 5,5 Mbps decenas de segundos, también antes de este cambio, y entonces el límite es de 30. Por eso las imágenes por segundo bajan un poco (de 42 a 40,5).
+Con límite de imágenes por segundo y sin él, alternando. "Sin límite" junta el código final con los dos pasos anteriores, que solo cambian lo que cuentan los mensajes y en la sonda casi no hay. Promedios:
+
+| | Ejecuciones | Clics p50 / p95 | Cualquier instante p50 / p95 | fps |
+|---|---|---|---|---|
+| `slow` con límite de 15 | 13 | 298 / 334 | 244 / 280 | 15,0 |
+| `slow` sin límite | 13 | 305 / 343 | 251 / 287 | 47,4 |
+| `loss` con límite de 30 | 13 | 127 / 190 | 94 / 138 | 32,6 |
+| `loss` sin límite | 17 | 117 / 196 | 85 / 130 | 45,3 |
+
+- **`slow`**: con el triple de imágenes el retraso sube de 7 a 9 ms, mucho menos de lo que varía de una ejecución a otra (el p50 va de 272 a 352 ms). Casi todo es la espera de la red y de WebView2.
+- **`loss`**: tras una pérdida la estimación se queda a menudo cerca de 4,2 Mbps decenas de segundos, también antes de esta tarea. Con el límite eso eran muchas veces 26 o 27 imágenes por segundo, y unos 10 ms más en el p50.
 
 ### Qué hace ahora con cada red
 
-| Estimación | Imágenes por segundo, como mucho | Tamaño de lo que se mueve sin parar y no cabe |
+| Estimación | Tamaño de lo que se mueve sin parar y no cabe |
+|---|---|
+| 3 Mbps o más | entero |
+| de 1,5 a 3 | 0,75 de cada lado |
+| menos de 1,5 | 0,5 de cada lado |
+
+Baja al momento y sube tras 5 s seguidos. Hasta la primera medida todo va entero: los 4 Mbps de los que parte el transporte son una suposición.
+
+**No hay límite de imágenes por segundo.** Hubo uno, de 30 por debajo de 6 Mbps y de 15 por debajo de 1,5, y se quitó porque no ayudaba a nada de lo que no cabe: eso ya lo limita la conexión, porque nunca espera más de una imagen. Medido con los codificadores reales y los mismos tamaños de imagen, de 3 a 10 ejecuciones de cada caso:
+
+| Contenido y red | Con el límite: imágenes por segundo; retraso p50 / p95 (ms) | Siempre a 60 |
 |---|---|---|
-| 6 Mbps o más | 60 | entero |
-| de 3 a 6 | 30 | entero |
-| de 1,5 a 3 | 30 | 0,75 de cada lado |
-| menos de 1,5 | 15 | 0,5 de cada lado |
+| Texto que se desplaza, 2,5 Mbps, hardware | 7 de 10: de 11,9 a 15,9; de 156 a 165 / de 207 a 211<br>3 de 10: 30,0; de 48 a 55 / de 63 a 73 | 1 de 10: 11,9; 167 / 210<br>9 de 10: de 50,6 a 53,5; de 66 a 70 / de 77 a 80 |
+| Texto que se desplaza, 1 Mbps, hardware | de 6,5 a 6,9; de 264 a 280 / de 436 a 475 | igual |
+| Lo mismo por software, 2,5 y 1 Mbps | 13,0; 155 / 190 y 8,3; 218 / 312 | igual |
+| Película con ruido, 2,5 Mbps | de 15,9 a 16,3; 133 / 161 (software: 14,1; 145 / 176) | igual |
+| Película con ruido, 1 Mbps | 11,9; 162 / 200 (software: 10,5; 185 / 229) | igual (hardware: 12,3) |
+| Película suave, que cabe, 1 Mbps, hardware | 15,2; de 76 a 88 / de 106 a 117 | 30,0; 50 / 65 |
+| Lo mismo por software | 15,2; de 92 a 100 / de 121 a 129 | 30,0; 56 / 71 |
 
-Baja al momento y sube tras 5 s seguidos. Hasta la primera medida no se limita nada: los 4 Mbps de los que parte el transporte son una suposición. Con ellos como medida, los primeros 5 s de cada sesión iban a 30 imágenes por segundo, y el p95 de `lan` y de `software` salía un 17 % peor.
+El mayor hueco entre dos imágenes tampoco cambia. Por software el límite de 30 nunca se puso: el p50 de los clics empeoraba entre un 18 y un 34 %.
 
-**Por software no se limita a 30.** Se probó, alternando con lo demás: el p50 de los clics pasa de 63 a 66 ms a entre 78 y 84, y el p95 de 81 a 83 a entre 98 y 100. Es de un 18 a un 34 % peor, y el retraso manda.
+### Imágenes más pequeñas
 
-### Imágenes más pequeñas: medido antes de hacerlo
+Con los codificadores reales a 1080p y una conexión simulada, 4 s de movimiento, tres ejecuciones de cada caso y alternando "siempre entero" con lo que se hace ahora. "Retraso" es desde que cambia la pantalla hasta que la imagen ha salido entera por la conexión, p50 / p95. La nitidez es solo la de la zona que se mueve, ampliada a su tamaño.
 
-Con los codificadores reales a 1080p y una conexión simulada, 4 s de movimiento. "Retraso" es desde que cambia la pantalla hasta que la imagen ha salido entera por la conexión, p50 / p95. La nitidez es solo la de la zona que se mueve, ampliada a su tamaño.
+| Contenido y red | Siempre entero: imágenes por segundo; retraso (ms); nitidez | Ahora | Mayor hueco entre dos imágenes: siempre entero, ahora |
+|---|---|---|---|
+| Texto que se desplaza, 2,5 Mbps, hardware | de 4,7 a 5,1; de 338 a 383 / 497; 15 dB | de 51,3 a 52,4; 68 / 79; 13,5 dB (no siempre: ver abajo) | 266 y 266 ms |
+| Lo mismo por software | de 4,3 a 4,7; de 374 a 382 / 490; 14,8 dB | 13,0; 155 / 190; 13,2 dB | 267 y 288 ms |
+| Texto que se desplaza, 1 Mbps, hardware | 2,2; de 760 a 820 / 1218; 15,3 dB | 6,5; 277 / 474; 12,6 dB | 639 y 614 ms |
+| Lo mismo por software | 1,8; 900 / 1165; 14,8 dB | 8,3; 219 / 313; 12,5 dB | 705 y 705 ms |
+| Película con ruido, 2,5 Mbps, hardware | 12,7; 158 / 195; 21,6 dB | de 15,9 a 16,3; 134 / 161; 18,6 dB | 80 y **361 ms** |
+| Lo mismo por software | 11,9; 167 / 204; 21,5 dB | 14,1; 145 / 178; 19,3 dB | 85 y 214 ms |
+| Película con ruido, 1 Mbps, hardware | 5,1; 336 / 424; 21,6 dB | de 11,9 a 12,3; 163 / 200; 18,8 dB | 199 y **341 ms** |
+| Lo mismo por software | 4,7; 355 / 450; 21,5 dB | 10,5; 186 / 229; 19,2 dB | 212 y 211 ms |
+| Película suave, 2,5 Mbps | 30,0; 42 / 57 (software: 51 / 67) | igual: cabe, y su tamaño no cambia | igual |
+| Película suave, 1 Mbps | 30,0; 51 / 66 (software: 57 / 73) | igual | igual |
+
+A 1 Mbps salen de 2 a 5 veces más imágenes, con más o menos la mitad de retraso, o menos. A 2,5 Mbps, por software, tres veces más con un texto que se desplaza. Con la película con ruido la ganancia es menor: un 18 % más de imágenes por software y de un 25 a un 28 % por hardware.
+
+**Por hardware, un texto que se desplaza a 2,5 Mbps tiene dos comportamientos**, sin que se sepa qué elige uno u otro. Unas veces el codificador hace imágenes baratas, de 5 KB, y salen de 46 a 53 por segundo; otras cada una le cuesta unos 21 KB, y salen 12, con 166 / 211 ms. Con el código final fue lo primero en 6 de 8 ejecuciones; las tres de la tabla lo son. A 2,9 Mbps lo fue en 5 de 5 (de 44 a 60 por segundo), y a 1,6 y 2 Mbps en ninguna de 6 (de 8 a 15). A 2,5 Mbps, aun el caso malo da más del doble de imágenes que el tamaño entero. Dar más bits por imagen cuando hay menos imágenes lo empujaba a ese caso, así que no se hace.
+
+Las imágenes solo se reducen con lo que se mueve sin parar y además no cabe en la red. No se reducen con una película que cabe (no gana imágenes, y el texto de alrededor se ve peor), ni la primera imagen de una sesión, ni una página nueva. Una página nueva saldría antes si fuera más pequeña (a 1 Mbps, 385 ms a 0,75 frente a 733 por hardware, y 320 frente a 782 por software), pero su texto no pasa de 16,7 dB a 0,75 ni de 13,3 a 0,5: no se lee hasta que vuelve a su tamaño.
+
+**El cambio de tamaño**, con un texto que se desplaza más rápido de lo que puede seguir cualquier codificador:
+
+| | 2,5 Mbps, hardware | 2,5 Mbps, software | 1 Mbps, hardware | 1 Mbps, software |
+|---|---|---|---|---|
+| Primera imagen pequeña, desde que empieza a moverse | de 0,83 a 0,87 s | de 0,77 a 0,86 s | de 0,88 a **1,24 s** | **1,83 s** |
+| Abrir el otro codificador, al bajar y al volver | de 220 a 268 y de 226 a 240 ms | de 8 a 11 y 8 ms | de 190 a 237 y de 207 a 227 ms | de 8 a 11 y de 6 a 7 ms |
+| Tiempo en que la conexión se queda sin nada que llevar | de 3 a 39 ms | de 27 a 36 ms | de 5 a 131 ms | de 15 a 19 ms |
+| Primera imagen entera, desde que se detiene | de 0,54 a 0,60 s | de 0,37 a 0,39 s | de 0,53 a 0,59 s | de 0,39 a 0,40 s |
+| Nitidez al final | 36,9 dB | 35,6 dB | 36,4 dB | 35,6 dB |
+
+Cuatro ejecuciones de cada caso.
+
+- El otro codificador se abre mientras la conexión todavía lleva la imagen anterior, y por eso la pausa es menor que lo que tarda en abrirse. Con una película con ruido esa imagen es más pequeña y no lo tapa del todo: por hardware, entre una imagen y la siguiente pasan hasta 341 y 361 ms, más que los 300 de la meta. Para bajarlo haría falta tener el segundo codificador abierto de antemano, y las placas limitan cuántos puede haber.
+- **La meta de 1 s no se cumple siempre a 1 Mbps**: por software nunca, y por hardware en 2 de 4 ejecuciones sí. Para saber que algo sigue moviéndose hacen falta dos imágenes enteras, y cada una tarda allí de 0,6 a 0,9 s en salir. Para decidirlo antes habría que mirar cuánto de la pantalla cambió, que Windows lo dice junto con cada captura, durante la primera. A 2 Mbps, por hardware, en 3 de 6 ejecuciones el cambio llegó a los 2 s: mientras tanto salían unas 15 imágenes enteras por segundo, que es donde está el límite para achicarlas.
+- El codificador no se cambia más de dos veces cada 10 s: se achica y vuelve. En las 70 ejecuciones con movimiento, entre 1 y 2,9 Mbps, lo hizo justo dos veces, y nunca volvió al tamaño entero en mitad del movimiento.
+
+**Si algo pequeño sigue moviéndose** después (un círculo de carga de 32 a 200 píxeles, 8, 30 o 60 veces por segundo), el resto de la página tiene que volver a leerse. Desde que el texto se detiene hasta que las imágenes vuelven a ser enteras (el "antes", solo con 30 y 60 por segundo):
+
+| | Antes de quitar el límite | Ahora |
+|---|---|---|
+| Hardware, 2,5 y 1 Mbps | de 0,50 a 0,60 s | de 0,47 a 0,69 s |
+| Software, 2,5 Mbps | **no volvía mientras durara** | de 0,56 a 0,93 s |
+| Software, 1 Mbps | de 1,51 a 1,56 s | de 0,47 a 0,91 s |
+
+El codificador por software afina el resto de la página con una imagen grande de vez en cuando, y una sola ya se tomaba por movimiento. Ahora hacen falta dos.
+
+**Lo que se midió antes de hacerlo**, una sola ejecución de cada caso, sirvió para elegir los tamaños:
 
 | Contenido y red | Tamaño | Hardware: imágenes por segundo, retraso (ms), nitidez | Software |
 |---|---|---|---|
 | Texto que se desplaza, 2,5 Mbps | 1,0 | 5,3; 359 / 500; 15,3 dB | 4,4; 379 / 487; 14,8 dB |
-| | 0,75 | 51,3; 68 / 80; 13,5 dB | 13,1; 154 / 189; 13,2 dB |
+| | 0,75 | 51,3; 68 / 80; 13,5 dB (una sola ejecución, y en el comportamiento bueno) | 13,1; 154 / 189; 13,2 dB |
 | Texto que se desplaza, 1 Mbps | 1,0 | 2,2; 821 / 1193; 15,2 dB | 1,8; 898 / 1168; 14,8 dB |
 | | 0,5 | 7,1; 249 / 314; 12,6 dB | 9,3; 199 / 245; 12,5 dB |
 | Película con ruido en dos tercios, 2,5 Mbps | 1,0 | 12,4; 159 / 195; 21,6 dB | 11,8; 166 / 205; 21,5 dB |
@@ -579,67 +645,35 @@ Con los codificadores reales a 1080p y una conexión simulada, 4 s de movimiento
 | Película suave, que cabe, 1 Mbps | 1,0 | 30,2; 50 / 65 | 30,2; 55 / 70 |
 | | 0,5 | 30,2; 36 / 51 | 30,2; 47 / 66 |
 
-Una página nueva sale antes si es más pequeña (a 1 Mbps, 385 ms a 0,75 frente a 733 por hardware, y 320 frente a 782 por software), pero su texto no pasa de 16,7 dB a 0,75 ni de 13,3 a 0,5: no se lee hasta que vuelve a su tamaño.
-
-Por eso las imágenes solo se reducen con lo que se mueve sin parar y además no cabe en la red. A 1 Mbps salen de 2 a 5 veces más, con la mitad de retraso o menos; a 2,5 Mbps, desde un 20 % más hasta casi diez veces más, con entre un 13 y un 81 % menos de retraso. No se reducen con una película que cabe (no gana imágenes, y el texto de alrededor se ve peor), ni la primera imagen de una sesión, ni una página nueva.
-
-Un texto que se desplaza por hardware tiene además dos comportamientos, sin que se sepa qué elige uno u otro: unas veces el codificador hace imágenes baratas (30 por segundo a tamaño entero y 2,5 Mbps) y otras cada una le cuesta casi como la primera (de 4 a 5 por segundo). Dar más bits por imagen cuando hay menos imágenes lo empujaba al segundo, así que no se hace.
-
-Ya hecho, con el mismo método:
-
-| Contenido y red | Siempre entero: imágenes por segundo, retraso | Ahora | Mayor hueco entre dos imágenes: siempre entero, ahora |
-|---|---|---|---|
-| Texto que se desplaza, 2,5 Mbps, hardware | 4,3; 386 / 498 | 12,7; 163 / 210 | 249 y 266 ms |
-| Lo mismo por software | 4,3; 381 / 486 | 13,0; 156 / 190 | 285 y 267 ms |
-| Texto que se desplaza, 1 Mbps, hardware | 2,5; 676 / 1126 | 6,5; 280 / 470 | 618 y 639 ms |
-| Lo mismo por software | 1,8; 900 / 1165 | 8,3; 218 / 313 | 705 y 705 ms |
-| Película con ruido, 2,5 Mbps, hardware | 12,7; 158 / 195 | 16,3; 133 / 161 | 80 y **364 ms** |
-| Lo mismo por software | 11,9; 167 / 204 | 14,1; 145 / 175 | 85 y 215 ms |
-| Película con ruido, 1 Mbps, hardware | 5,1; 337 / 425 | 12,3; 163 / 200 | 199 y **332 ms** |
-| Lo mismo por software | 4,7; 355 / 450 | 10,5; 185 / 228 | 212 y 211 ms |
-| Película suave, 2,5 Mbps, los dos | 30,0; de 42 a 51 / de 57 a 66 | igual | igual |
-| Película suave, 1 Mbps, hardware | 15,2; 75 / 105 | igual: su tamaño no cambia | 75 y 74 ms |
-| Lo mismo por software | 15,2; 100 / 129 | igual | 69 y 68 ms |
-
-"Siempre entero" ya tiene los límites de imágenes por segundo. La película suave a 1 Mbps daba 30,2 con 50 a 55 ms sin ellos, así que **el límite de 15 empeora lo que sí cabría**: la mitad de imágenes y unos 25 a 45 ms más de retraso.
-
-**El cambio de tamaño**, con un texto que se desplaza más rápido de lo que puede seguir cualquier codificador:
-
-| | 2,5 Mbps, hardware | 2,5 Mbps, software | 1 Mbps, hardware | 1 Mbps, software |
-|---|---|---|---|---|
-| Primera imagen pequeña, desde que empieza a moverse | 0,83 s | 0,86 s | **1,24 s** | **1,83 s** |
-| Abrir el otro codificador, al bajar y al volver | 226 y 218 ms | 11 y 8 ms | 212 y 218 ms | 8 y 6 ms |
-| Tiempo en que la conexión se queda sin nada que llevar | 3 ms | 32 ms | 10 ms | 16 ms |
-| Primera imagen entera, desde que se detiene | 0,59 s | 0,40 s | 0,54 s | 0,39 s |
-| Nitidez al final | 36,9 dB | 35,6 dB | 36,4 dB | 35,6 dB |
-
-- El otro codificador se abre mientras la conexión todavía lleva la imagen anterior, y por eso la pausa es mucho menor que lo que tarda en abrirse. Con una película con ruido esa imagen es más pequeña y no lo tapa del todo: por hardware, entre una imagen y la siguiente pasan 332 y 364 ms, más que los 300 de la meta. Para bajarlo haría falta tener el segundo codificador abierto de antemano, y las placas limitan cuántos puede haber.
-- **La meta de 1 s no se cumple a 1 Mbps.** Para saber que algo sigue moviéndose hacen falta dos imágenes enteras, y cada una tarda allí de 0,6 a 0,9 s en salir. Para decidirlo antes habría que mirar cuánto de la pantalla cambió, que Windows lo dice junto con cada captura, durante la primera.
-- El codificador no se cambia más de dos veces cada 10 s: se achica y vuelve.
-
 ### Una subida brusca de la red
 
-De 1,25 a 12,5 Mbps con una película suave, y de 4,8 a 12 con una de ruido, por hardware y por software, con los límites nuevos y siempre a 60: 16 ejecuciones. Ninguna imagen saltada por el codificador, cuando antes eran hasta el 13 %. Por software el bitrate nuevo se usa desde la imagen siguiente (de 0,9 a 7,7 Mbps en los primeros 250 ms), porque desde la Tarea 5b se le da el cuantizador de cada imagen y no un bitrate. Pedir además un keyframe no aporta nada (en esos 250 ms, 32 dB en vez de 34) y alarga el mayor hueco de 44 a 115 ms, así que no se pide.
+De 1,25 a 12,5 Mbps con una película suave, y de 4,8 a 12 con una de ruido, por hardware y por software, con límite de imágenes por segundo y sin él: 16 ejecuciones. Ninguna imagen saltada por el codificador, cuando antes eran hasta el 13 %. Por software el bitrate nuevo se usa desde la imagen siguiente (de 0,9 a 7,7 Mbps en los primeros 250 ms), porque desde la Tarea 5b se le da el cuantizador de cada imagen y no un bitrate. Pedir además un keyframe no aporta nada (en esos 250 ms, 32 dB en vez de 34) y alarga el mayor hueco de 44 a 115 ms, así que no se pide.
 
 ### El cursor animado
 
-Una forma nueva cada 50 ms, a 1 Mbps y en una sesión entera, con imágenes simuladas que siguen al bitrate. Entre los 6 y los 14 s:
+Una forma nueva cada 50 ms, a 1 Mbps y en una sesión entera, con imágenes simuladas a 60 por segundo. Entre los 6 y los 14 s, dos ejecuciones de cada una; "antes" es `a9d64e4`:
 
 | | Antes: imágenes por segundo | Antes: estimación (kbps) | Ahora: imágenes por segundo | Ahora: estimación (kbps) |
 |---|---|---|---|---|
-| Sin cursor animado, imágenes de 1500 bytes | 60,1 y 60,1 | 1081 a 1105 y ninguna nueva | 15,1 y 15,1 | 874 y 909 a 913 |
-| 18 formas de 32 × 32, imágenes de 1500 bytes | 39,0 y 42,6 | 248 a 1163 y 395 a 795 | 15,0 y 15,0 | 861 a 874 y 885 |
-| 18 formas de 48 × 48, imágenes de 1500 bytes | 31,2 y 35,8 | 271 a 593 y 367 a 664 | 14,8 y 15,0 | 852 a 861 y 859 |
-| 48 × 48, todas distintas, imágenes de 1500 bytes | 32,8 y 34,1 | 330 a 642 y 335 a 705 | 15,0 y 15,0 | 874 y 882 |
-| Sin cursor animado, imágenes según el bitrate | 59,9 y 60,1 | 740 a 1406 y 769 a 1345 | 15,1 y 15,1 | 893 y 897 a 1024 |
-| 18 formas de 32 × 32, imágenes según el bitrate | 60,2 y 60,1 | 408 a 793 y 313 a 619 | 15,1 y 15,1 | 886 a 905 y 883 a 901 |
-| 18 formas de 48 × 48, imágenes según el bitrate | 59,0 y 59,8 | 291 a 558 y 304 a 544 | 15,1 y 15,1 | 870 a 874 y 856 |
-| 48 × 48, todas distintas, imágenes según el bitrate | 59,4 y 58,6 | 250 a 584 y 254 a 571 | 15,1 y 15,1 | 856 y 882 |
+| Sin cursor animado, imágenes de 1500 bytes | 60,1 y 60,1 | 1081 a 1105 y ninguna nueva | 60,1 y 60,1 | ninguna nueva |
+| 18 formas de 32 × 32, imágenes de 1500 bytes | 39,0 y 42,6 | 248 a 1163 y 395 a 795 | 54,4 y 53,0 | 604 a 1064 y 543 a 1053 |
+| 18 formas de 48 × 48, imágenes de 1500 bytes | 31,2 y 35,8 | 271 a 593 y 367 a 664 | 49,5 y 53,5 | 488 a 1074 y 543 a 1071 |
+| 48 × 48, todas distintas, imágenes de 1500 bytes | 32,8 y 34,1 | 330 a 642 y 335 a 705 | 51,9 y 49,9 | 543 a 1073 y 488 a 1042 |
+| Sin cursor animado, imágenes según el bitrate | 59,9 y 60,1 | 740 a 1406 y 769 a 1345 | 60,1 y 60,1 | 773 a 1280 y 769 a 1360 |
+| 18 formas de 32 × 32, imágenes según el bitrate | 60,2 y 60,1 | 408 a 793 y 313 a 619 | 59,1 y 59,1 | 591 a 1255 y 578 a 1278 |
+| 18 formas de 48 × 48, imágenes según el bitrate | 59,0 y 59,8 | 291 a 558 y 304 a 544 | 56,0 y 55,9 | 573 a 1201 y 528 a 1246 |
+| 48 × 48, todas distintas, imágenes según el bitrate | 59,4 y 58,6 | 250 a 584 y 254 a 571 | 55,6 y 55,9 | 502 a 1138 y 549 a 1228 |
 
-La estimación ya no cae. Las 15 imágenes por segundo son el límite de una red de menos de 1,5 Mbps, con cursor animado o sin él. Las formas que el técnico ya tiene no se repiten: a 0,8 por segundo, las 18 tardan unos 22 s en llegar, y después solo viaja la posición.
+**La estimación ya no se desploma.** Son dos cosas:
+
+- Las formas que el técnico ya tiene no se repiten: a unas 0,7 por segundo, las 18 tardan unos 25 s en llegar, y después solo viaja la posición.
+- Mientras llegan, el video les deja sitio. Cada forma de 48 × 48 son 12 KB que salen de golpe, unos 100 ms de esa red; por encima del video formaban una cola, y la red parecía más lenta. En tres vueltas alternando, la estimación media pasa de 433 a 849 kbps con 18 formas de 48 × 48 (1025 sin cursor animado). A cambio, mientras sale una forma pasan hasta 176 ms entre dos imágenes, en vez de 120. Por muchos mensajes que haya, no lo retrasan más de 250 ms por imagen.
+
+Lo primero solo no bastaba. No se vio antes porque el límite de 15 imágenes por segundo lo ocultaba.
 
 ### Qué no muestran estas cifras
 
+- El monitor es de 60 Hz. En uno de 144 nada limita las imágenes a 60, como antes de esta tarea. Con una película suave simulada a 144 cambios por segundo, tres ejecuciones: por hardware, 64 imágenes por segundo a 10 Mbps y 71 a 2,5, con más retraso que a 60 (63 / 78 ms frente a 47 / 62, y 60 / 66 frente a 34 / 45); por software a 10 Mbps, unas 135, con menos (17 / 20 frente a 31 / 42).
 - Que el texto se lea o no se dice por su nitidez, no porque alguien lo haya mirado.
 - Sigue siendo una sola PC, con AMD y una red simulada. Con otra placa, abrir otro codificador puede tardar más.
 - El tamaño de las imágenes nunca cambia en la sonda, porque lo que mueve cabe siempre: el cambio se midió con los codificadores y una conexión simulada, sin WebView2.

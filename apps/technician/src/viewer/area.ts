@@ -1,7 +1,7 @@
 /** A place on the image: 0 is its first pixel and 65535 its last one. */
 export type Position = { x: number; y: number };
 export type Point = { clientX: number; clientY: number };
-type Area = { left: number; top: number; width: number; height: number };
+export type Area = { left: number; top: number; width: number; height: number };
 
 /**
  * Where a point of the page is on the image. `null` outside of it, except while a
@@ -20,17 +20,16 @@ export function pointAt({ x, y }: Position, video: HTMLVideoElement): Point | nu
   return { clientX: left + (x / 65535) * width, clientY: top + (y / 65535) * height };
 }
 
-/** What the image takes across the page. Not a number without an image. */
-export function widthOf(video: HTMLVideoElement): number {
+/** Where the image is on the page. Without an image, nothing in it is a number. */
+export function areaOf(video: HTMLVideoElement): Area {
   const { videoWidth, videoHeight } = video;
-  return imageArea(video.getBoundingClientRect(), videoWidth, videoHeight).width;
+  return imageArea(video.getBoundingClientRect(), videoWidth, videoHeight);
 }
 
 /** From the first pixel to the last one: the edges of the other screen can be
  * reached, whatever the size of the image here. */
 function reachable(video: HTMLVideoElement): Area {
-  const { videoWidth, videoHeight } = video;
-  const area = imageArea(video.getBoundingClientRect(), videoWidth, videoHeight);
+  const area = areaOf(video);
   const pixel = 1 / devicePixelRatio;
   area.width -= pixel;
   area.height -= pixel;

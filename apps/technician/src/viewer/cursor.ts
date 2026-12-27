@@ -1,8 +1,10 @@
-import { type Position, pointAt, positionAt, widthOf } from "./area";
+import { type Area, type Position, areaOf, pointAt, positionAt } from "./area";
 import { type CursorPosition, type CursorShape, decodeCursor } from "./peer";
 
-/** The largest side of a cursor that browsers accept. */
-const MAX_CSS_SIDE = 128;
+/** The largest side of a cursor on the page. Browsers accept no more for CSS, and
+ * nothing else would limit it: the client PC says how large its screen is, and
+ * the images are also its own. */
+const MAX_SIDE = 128;
 /** How long the cursor of the client PC may take to get to where the technician
  * has moved it. After that, it is not going to. */
 const FOLLOWS_WITHIN_MS = 1000;
@@ -37,6 +39,9 @@ export class ViewerCursor {
   /** Aborted by `stop`; every listener goes with it. */
   readonly #stopping = new AbortController();
   readonly #resized = new ResizeObserver(() => this.#show());
+  /** Exactly over the image. It cuts what would come out of it: the client PC must
+   * not paint over the app. */
+  readonly #frame = document.createElement("div");
   readonly #drawn = document.createElement("canvas");
   /** By slot, so there are never more than slots. */
   readonly #shapes: (Shape | undefined)[] = [];
@@ -51,11 +56,14 @@ export class ViewerCursor {
   constructor(video: HTMLVideoElement, permissions: { control: boolean }) {
     this.#video = video;
     this.#control = permissions.control;
-    const { style } = this.#drawn;
+    const { style } = this.#frame;
     style.position = "fixed";
+    style.overflow = "hidden";
     style.pointerEvents = "none";
     style.display = "none";
-    video.after(this.#drawn);
+    this.#drawn.style.position = "absolute";
+    this.#frame.append(this.#drawn);
+    video.after(this.#frame);
 
     const { signal } = this.#stopping;
     if (this.#control) {
@@ -85,7 +93,7 @@ export class ViewerCursor {
     this.#stopping.abort();
     clearTimeout(this.#patience);
     this.#resized.disconnect();
-    this.#drawn.remove();
+    this.#frame.remove();
     this.#video.style.cursor = "";
     this.#shapes.splice(0).forEach(forget);
   }
@@ -137,29 +145,37 @@ export class ViewerCursor {
     return Math.abs(dx) <= NEARBY && Math.abs(dy) <= NEARBY;
   }
 
+  /** What a pixel of the shape takes on the page. Not a number without an image. */
+  #scaleOf({ image }: Shape, screenW: number): number {
+    const largest = MAX_SIDE / Math.max(image.width, image.height);
+    return Math.min(areaOf(this.#video).width / screenW, largest);
+  }
+
   /** Draws the shape over the image, with its hot spot at that position. */
   #draw(shape: Shape | undefined, position: CursorPosition): void {
-    const { style } = this.#drawn;
     const point = shape && pointAt(position, this.#video);
-    style.display = point ? "" : "none";
+    this.#frame.style.display = point ? "" : "none";
     if (!point) return;
     const { image, hotX, hotY } = shape;
-    const scale = widthOf(this.#video) / position.screenW;
+    const scale = this.#scaleOf(shape, position.screenW);
     // Another size also clears it.
     this.#drawn.width = image.width;
     this.#drawn.height = image.height;
     this.#drawn.getContext("2d")!.drawImage(image, 0, 0);
-    style.width = `${image.width * scale}px`;
-    style.height = `${image.height * scale}px`;
-    style.left = `${point.clientX - hotX * scale}px`;
-    style.top = `${point.clientY - hotY * scale}px`;
+    const area = areaOf(this.#video);
+    lay(this.#frame, area);
+    lay(this.#drawn, {
+      left: point.clientX - area.left - hotX * scale,
+      top: point.clientY - area.top - hotY * scale,
+      width: image.width * scale,
+      height: image.height * scale,
+    });
   }
 
   /** Gives that shape to the cursor of this PC. */
   #dress(shape: Shape, screenW: number): void {
     const { image, hotX, hotY } = shape;
-    const largest = MAX_CSS_SIDE / Math.max(image.width, image.height);
-    const scale = Math.min(widthOf(this.#video) / screenW, largest);
+    const scale = this.#scaleOf(shape, screenW);
     // Until it is ready it goes on with the one that it had.
     if (shape.css) this.#video.style.cursor = shape.css;
     if (!(scale > 0) || scale === shape.scale) return;
@@ -179,6 +195,13 @@ export class ViewerCursor {
       this.#show();
     });
   }
+}
+
+function lay({ style }: HTMLElement, { left, top, width, height }: Area): void {
+  style.left = `${left}px`;
+  style.top = `${top}px`;
+  style.width = `${width}px`;
+  style.height = `${height}px`;
 }
 
 /** Lets go of the image that CSS had. */

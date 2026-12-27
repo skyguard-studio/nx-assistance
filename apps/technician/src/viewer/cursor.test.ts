@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { Area } from "./area";
 import { ViewerCursor } from "./cursor";
 import { ViewerInput } from "./input";
 
@@ -10,7 +11,10 @@ class FakeVideo extends EventTarget {
   videoHeight = 1080;
   box = { left: 100, top: 50, width: 960, height: 540 };
   style = { cursor: "" };
-  after = vi.fn((canvas: FakeCanvas) => (drawn = canvas));
+  after = vi.fn((element: FakeCanvas) => {
+    frame = element;
+    drawn = element.inside!;
+  });
   getBoundingClientRect() {
     return this.box;
   }
@@ -20,12 +24,13 @@ class FakeVideo extends EventTarget {
 
 type Painted = { from: unknown; w?: number; h?: number };
 
-/** One that remembers what it has. */
+/** One that remembers what it has. The box around it is one too. */
 class FakeCanvas {
   width = 300;
   height = 150;
   style: Record<string, string> = {};
   painted: Painted | undefined;
+  inside: FakeCanvas | undefined;
   removed = false;
   getContext() {
     return {
@@ -36,6 +41,9 @@ class FakeCanvas {
   }
   toBlob(done: (blob: unknown) => void) {
     encoding.push(() => done(this));
+  }
+  append(element: FakeCanvas) {
+    this.inside = element;
   }
   remove() {
     this.removed = true;
@@ -53,8 +61,9 @@ class FakeImageData {
 }
 
 let video: FakeVideo;
-/** The canvas over the image. */
+/** The canvas over the image, and the box that cuts it. */
 let drawn: FakeCanvas;
+let frame: FakeCanvas;
 /** The images that the browser is encoding. */
 let encoding: (() => void)[];
 /** The ones that CSS may use, by address. */
@@ -136,7 +145,31 @@ function own() {
 
 /** The tint of the one drawn over the image. */
 function remote() {
-  return drawn.style.display === "none" ? null : drawn.painted?.from;
+  return frame.style.display === "none" ? null : drawn.painted?.from;
+}
+
+/** Where the one drawn over the image is on the page, with what is cut. */
+function whole() {
+  const [outer, inner] = [frame, drawn].map(({ style }) => ({
+    left: parseFloat(style.left!),
+    top: parseFloat(style.top!),
+    width: parseFloat(style.width!),
+    height: parseFloat(style.height!),
+  })) as [Area, Area];
+  const [left, top] = [outer.left + inner.left, outer.top + inner.top];
+  return { outer, left, top, right: left + inner.width, bottom: top + inner.height };
+}
+
+/** What is seen of it. */
+function seen() {
+  const { outer, left, top, right, bottom } = whole();
+  if (frame.style.overflow !== "hidden") return { left, top, right, bottom };
+  return {
+    left: Math.max(left, outer.left),
+    top: Math.max(top, outer.top),
+    right: Math.min(right, outer.left + outer.width),
+    bottom: Math.min(bottom, outer.top + outer.height),
+  };
 }
 
 /** The middle of the image, on the page. */
@@ -374,6 +407,84 @@ describe("size", () => {
   });
 });
 
+/** The client PC may be hostile, and there are buttons and notices around. */
+describe("the one drawn over the image does not leave it", () => {
+  /** Where the video is, the size of its images, and where that leaves them. */
+  const PLACES = [
+    [{ left: 100, top: 50, width: 960, height: 540 }, [1920, 1080], { left: 100, top: 50, right: 1060, bottom: 590 }],
+    // Bands above and below, at both sides, and with images of another shape.
+    [{ left: 0, top: 0, width: 960, height: 960 }, [1920, 1080], { left: 0, top: 210, right: 960, bottom: 750 }],
+    [{ left: 10, top: 20, width: 1200, height: 540 }, [1920, 1080], { left: 130, top: 20, right: 1090, bottom: 560 }],
+    [{ left: 10, top: 20, width: 1200, height: 540 }, [1000, 1000], { left: 340, top: 20, right: 880, bottom: 560 }],
+    // Smaller than the cursor.
+    [{ left: 10, top: 20, width: 60, height: 60 }, [1000, 1000], { left: 10, top: 20, right: 70, bottom: 80 }],
+  ] as const;
+
+  test("the box that cuts it is on the page, and clicks go through it", () => {
+    open(false);
+    expect(frame.style).toMatchObject({ position: "fixed", overflow: "hidden", pointerEvents: "none" });
+    expect(drawn.style.position).toBe("absolute");
+  });
+
+  test("it has a limit of size, whatever the client PC says", () => {
+    const cursor = open(false);
+    cursor.hear(shape(0, 7, { w: 48, h: 48, hotX: 12, hotY: 24 }));
+    cursor.hear(position(0, { x: 0, y: 0 }, true, 1));
+    expect([drawn.style.width, drawn.style.height]).toEqual(["128px", "128px"]);
+    // With its hot spot in the same place.
+    expect([whole().left, whole().top]).toEqual([68, -14]);
+    // Images of almost nothing are not a way around it either.
+    Object.assign(video, { videoWidth: 16, videoHeight: 9 });
+    video.dispatchEvent(new Event("resize"));
+    cursor.hear(shape(0, 7, { w: 48, h: 24, hotX: 0, hotY: 0 }));
+    cursor.hear(position(0, CENTRE, true, 16));
+    expect([drawn.style.width, drawn.style.height]).toEqual(["128px", "64px"]);
+  });
+
+  test.each([1, 1920])("at the corners it is cut, for a screen of %i", (screenW) => {
+    const cursor = open(false);
+    for (const [box, [videoWidth, videoHeight], area] of PLACES) {
+      for (const [hotX, hotY] of [[0, 0], [47, 0], [0, 47], [47, 47]] as const) {
+        cursor.hear(shape(0, 7, { w: 48, h: 48, hotX, hotY }));
+        for (const [x, y] of [[0, 0], [65535, 0], [0, 65535], [65535, 65535]] as const) {
+          cursor.hear(position(0, { x, y }, true, screenW));
+          // The place changes with the cursor already there.
+          video.box = box;
+          Object.assign(video, { videoWidth, videoHeight });
+          resized();
+          const { left, top, right, bottom } = seen();
+          expect(left).toBeGreaterThanOrEqual(area.left);
+          expect(top).toBeGreaterThanOrEqual(area.top);
+          expect(right).toBeLessThanOrEqual(area.right);
+          expect(bottom).toBeLessThanOrEqual(area.bottom);
+          // Cut and not moved: its hot spot goes on at the corner.
+          const scale = parseFloat(drawn.style.width!) / 48;
+          expect(whole().left + hotX * scale).toBeCloseTo(x ? area.right - 1 : area.left);
+          expect(whole().top + hotY * scale).toBeCloseTo(y ? area.bottom - 1 : area.top);
+          expect(right).toBeGreaterThan(left);
+          expect(bottom).toBeGreaterThan(top);
+        }
+      }
+    }
+  });
+
+  test("a normal one is whole, and at an edge only what comes out is missing", () => {
+    const cursor = open(false);
+    cursor.hear(shape(0, 7));
+    cursor.hear(position(0));
+    const left = 100 + (32768 / 65535) * 959 - 2;
+    const top = 50 + (32768 / 65535) * 539 - 3;
+    expect(seen().left).toBeCloseTo(left);
+    expect(seen().top).toBeCloseTo(top);
+    expect(seen().right).toBeCloseTo(left + 16);
+    expect(seen().bottom).toBeCloseTo(top + 16);
+    cursor.hear(position(0, { x: 65535, y: 32768 }));
+    expect([whole().left, whole().right]).toEqual([1057, 1073]);
+    expect([seen().left, seen().right]).toEqual([1057, 1060]);
+    expect(seen().bottom - seen().top).toBeCloseTo(16);
+  });
+});
+
 /** The cursor of the client PC has to be drawn where a click would land. */
 test("the place where it is drawn is the one that input.ts gives back", () => {
   const moves: object[] = [];
@@ -398,8 +509,7 @@ test("the place where it is drawn is the one that input.ts gives back", () => {
       for (const at of [0, 1, 34, 4660, 32768, 65500, 65535]) {
         const expected = { x: at, y: 65535 - at };
         cursor.hear(position(0, expected));
-        const [x, y] = [parseFloat(drawn.style.left!), parseFloat(drawn.style.top!)];
-        point(x + hot.hotX * scale, y + hot.hotY * scale);
+        point(whole().left + hot.hotX * scale, whole().top + hot.hotY * scale);
         vi.advanceTimersByTime(10);
         expect(moves.at(-1)).toEqual(expected);
       }
@@ -416,7 +526,8 @@ test("what is not right is ignored", () => {
   cursor.hear(position(64, { x: 0, y: 0 }));
   cursor.hear(encode({ type: "stats", fps: 60, hardware: true, relayed: false }));
   cursor.hear(new Uint8Array([123]));
-  expect([remote(), drawn.style.left]).toEqual([7, `${100 + (32768 / 65535) * 959 - 2}px`]);
+  expect(remote()).toBe(7);
+  expect(whole().left).toBeCloseTo(100 + (32768 / 65535) * 959 - 2);
 });
 
 test("without an image there is nothing to draw on", () => {
@@ -445,7 +556,7 @@ test("stopping leaves everything as it was", () => {
   expect(observers).toBe(1);
   cursor.stop();
   ready();
-  expect(drawn.removed).toBe(true);
+  expect(frame.removed).toBe(true);
   expect(video.style.cursor).toBe("");
   expect(urls.size).toBe(0);
   expect(vi.getTimerCount()).toBe(0);

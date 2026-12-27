@@ -170,7 +170,7 @@ fn measure_still_capture() -> Result<Value, MediaError> {
     let (mut frames, mut cursor) = (0, 0);
     while started.elapsed() < STILL_FOR {
         match capturer.next(Duration::from_millis(50))? {
-            CaptureEvent::Frame(_) => frames += 1,
+            CaptureEvent::Frame { .. } => frames += 1,
             CaptureEvent::Cursor(_) => cursor += 1,
             _ => {}
         }

@@ -17,7 +17,7 @@ const ENCODING: Duration = Duration::from_millis(8);
 const TEN_MBPS: u32 = 12_500_000;
 
 /// An image of the fake screen: its number, and how coarse it comes out at first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Picture {
     id: u32,
     size: (u32, u32),
@@ -26,6 +26,10 @@ struct Picture {
     /// The bytes that those repetitions have to take, besides.
     needs: usize,
     bytes: usize,
+    /// It takes them at any size, as with an encoder that uses up the bitrate.
+    fills: bool,
+    /// How much of the screen it changes.
+    part: f64,
 }
 
 /// A new screen: the encoder needs a while.
@@ -36,6 +40,8 @@ fn screen(id: u32) -> Picture {
         repeats: Some(60),
         needs: 0,
         bytes: 150_000,
+        fills: false,
+        part: 1.0,
     }
 }
 
@@ -54,6 +60,7 @@ fn caret(id: u32) -> Picture {
     Picture {
         repeats: Some(0),
         bytes: 100,
+        part: 0.001,
         ..screen(id)
     }
 }
@@ -168,6 +175,8 @@ struct Stage {
     /// one. A smaller image takes fewer bytes.
     opening: Duration,
     size: (u32, u32),
+    /// It is another one, and its first image is of the whole screen.
+    starts: bool,
     stalled_until: Instant,
     keyframe: bool,
     bandwidth: Option<u32>,
@@ -300,7 +309,8 @@ impl Works for Crew<'_> {
         if at.is_none_or(|at| at > stage.now) {
             return Ok(Sight::Nothing);
         }
-        // Of several images, Windows gives the last one, and of positions too.
+        // Of several images, Windows gives the last one, and of positions too. It
+        // tells what has changed since the one that it gave before.
         let now = stage.now;
         let elapsed = now - stage.start;
         let is_position = |event: Option<&(Duration, Event)>| {
@@ -315,6 +325,12 @@ impl Works for Crew<'_> {
         let is_image =
             |(at, event): &(Duration, Event)| *at <= elapsed && matches!(event, Event::Shows(_));
         let last = stage.events.iter().rposition(is_image);
+        let parts = stage.events.iter().filter(|event| is_image(event));
+        let parts = parts.filter_map(|(_, event)| match event {
+            Event::Shows(picture) => Some(picture.part),
+            _ => None,
+        });
+        let part = parts.fold(0.0, f64::max);
         let mut i = 0;
         stage.events.retain(|event| {
             i += 1;
@@ -322,11 +338,15 @@ impl Works for Crew<'_> {
         });
         let next = stage.events.iter().position(|(_, event)| is_seen(event));
         Ok(match stage.events.remove(next.unwrap()).unwrap().1 {
-            Event::Shows(picture) => Sight::Image((picture, now)),
+            Event::Shows(picture) => Sight::Image((Picture { part, ..picture }, now)),
             Event::Points(message) => Sight::Pointer(message),
             Event::Protects(protected) => Sight::Protected(protected),
             _ => unreachable!(),
         })
+    }
+
+    fn changed(&self, image: &Self::Image) -> f64 {
+        image.0.part
     }
 
     fn size(&self, image: &Self::Image, scale: f64) -> (u32, u32) {
@@ -339,6 +359,7 @@ impl Works for Crew<'_> {
         stage.did(Did::Opened(size, bitrate_bps));
         let opening = stage.opening;
         stage.pass(opening);
+        stage.starts = stage.log.iter().any(|(_, did)| is_image(did));
         stage.size = size;
         stage.bitrate = bitrate_bps;
         // It knows nothing of what the one before did.
@@ -388,11 +409,13 @@ impl Works for Crew<'_> {
             .current
             .filter(|(id, ..)| *id == picture.id && !keyframe);
         let area = |(w, h): (u32, u32)| f64::from(w * h);
-        let part = area(stage.size) / area(picture.size);
-        let picture = Picture {
-            bytes: (picture.bytes as f64 * part) as usize,
-            ..*picture
-        };
+        let scale = area(stage.size) / area(picture.size);
+        let takes = if picture.fills { 1.0 } else { scale };
+        let mut bytes = (picture.bytes as f64 * takes) as usize;
+        if std::mem::take(&mut stage.starts) {
+            bytes = bytes.max((50_000.0 * scale) as usize);
+        }
+        let picture = Picture { bytes, ..*picture };
         let share = stage.bitrate as usize / 8 / 60;
         let repetition = stage.repetition.unwrap_or(share);
         let (bytes, left, needs) = match same {
@@ -406,7 +429,7 @@ impl Works for Crew<'_> {
         };
         let bytes = match () {
             () if stage.saving > 0 => bytes.min(1_500),
-            () if stage.fits && part < 1.0 => bytes.min(share),
+            () if stage.fits && scale < 1.0 => bytes.min(share),
             () => bytes,
         };
         stage.saving = match bytes > 10_000 {
@@ -448,6 +471,7 @@ fn stage(events: impl IntoIterator<Item = (Duration, Event)>) -> Stage {
         encoding: ENCODING,
         opening: Duration::ZERO,
         size: SMALL,
+        starts: false,
         stalled_until: start,
         keyframe: false,
         bandwidth: None,
@@ -1042,7 +1066,28 @@ fn scrolled(id: u32) -> Picture {
 fn letter(id: u32) -> Picture {
     Picture {
         bytes: 3_000,
+        part: 0.001,
         ..screen(id)
+    }
+}
+
+/// All of it is new, but there is nearly nothing to encode.
+fn empty_screen(id: u32) -> Picture {
+    Picture {
+        part: 1.0,
+        ..caret(id)
+    }
+}
+
+/// An image of a film in a part of a page, that takes so long to leave at that
+/// line. Encoders use up the bitrate, so it is no less if it is smaller.
+fn film_in_a_page(bps: u32, takes: Duration, part: f64) -> impl Fn(u32) -> Picture + Copy {
+    let bits = f64::from(bps) * 0.85 * takes.as_secs_f64();
+    move |id| Picture {
+        bytes: (bits / 8.0) as usize,
+        fills: true,
+        part,
+        ..page(id)
     }
 }
 
@@ -1052,7 +1097,7 @@ const SCALED: [(u32, (u32, u32)); 2] = [(2_500_000, (960, 540)), (1_000_000, (64
 fn changes(
     time: Range<Duration>,
     per_second: u32,
-    picture: fn(u32) -> Picture,
+    picture: impl Fn(u32) -> Picture,
 ) -> impl Iterator<Item = (Duration, Event)> {
     let first = time.start.as_millis() as u32;
     let at = move |i| time.start + SECOND / per_second * i;
@@ -1114,11 +1159,12 @@ fn what_moves_too_much_for_the_line_is_smaller_until_it_stops() {
 #[test]
 fn images_that_are_skipped_or_take_little_do_not_end_a_movement() {
     let uneven = |id: u32| match id % 3 {
-        0 => caret(id),
+        0 => empty_screen(id),
         _ => scrolled(id),
     };
     for (bps, smaller) in SCALED {
-        let of = |picture| on_a_line(bps, changes(SECOND..8 * SECOND, 60, picture));
+        let of =
+            |picture: fn(u32) -> Picture| on_a_line(bps, changes(SECOND..8 * SECOND, 60, picture));
         // Many in a row, as after one that took too much.
         let mut skips = of(scrolled);
         skips.skips_at = Some(4 * SECOND);
@@ -1312,7 +1358,10 @@ fn something_small_that_goes_on_does_not_keep_the_images_small() {
     // An encoder by software sharpens the rest of the page with an image that takes
     // much, now and then.
     let sharpens = |id: u32| match id % 10 {
-        0 => scrolled(id),
+        0 => Picture {
+            part: 0.001,
+            ..scrolled(id)
+        },
         _ => caret(id),
     };
     for (bps, smaller) in SCALED {
@@ -1323,6 +1372,9 @@ fn something_small_that_goes_on_does_not_keep_the_images_small() {
             (2, caret),
             (60, sharpens),
             (30, sharpens),
+            // There are programs that always draw everything again.
+            (60, empty_screen),
+            (30, empty_screen),
         ] {
             let scroll = changes(SECOND..3 * SECOND, 60, scrolled);
             let then = changes(3 * SECOND..9 * SECOND, per_second, picture);
@@ -1333,6 +1385,100 @@ fn something_small_that_goes_on_does_not_keep_the_images_small() {
             assert_eq!((small, back), (smaller, SMALL));
             assert!(back_at < 3_700 * MS, "{back_at:?}, {per_second} at {bps}");
         }
+    }
+}
+
+/// Also if its images take as long at any size.
+#[test]
+fn a_film_that_fits_does_not_keep_the_images_small() {
+    let of_a_page = |id| Picture {
+        part: 0.9,
+        ..scrolled(id)
+    };
+    for (bps, smaller) in SCALED {
+        for (per_second, takes) in [(30, 16 * MS), (30, 30 * MS), (24, 38 * MS), (60, 15 * MS)] {
+            for part in [0.05, 0.25, 0.44, 0.75] {
+                let of = format!("{takes:?}, {per_second} in {part} at {bps}");
+                let film = film_in_a_page(bps, takes, part);
+                let alone = on_a_line(bps, changes(SECOND..20 * SECOND, per_second, film));
+                assert_eq!(alone.play().resized(), [], "{of}");
+                // Short, and so long that the next one may already come. Opening
+                // another encoder by hardware, and by software.
+                for (end, opening) in [(3, 240), (14, 240), (14, 10)] {
+                    let (end, opening) = (end * SECOND, opening * MS);
+                    let scroll = changes(SECOND..end, 60, of_a_page);
+                    let film = changes(end..end + 57 * SECOND, per_second, film);
+                    let mut stage = on_a_line(bps, scroll.chain(film));
+                    stage.opening = opening;
+                    stage.end = stage.start + end + 60 * SECOND;
+                    let resized = stage.play().resized();
+                    let [(_, small), (back_at, back)] = resized[..] else {
+                        panic!("{resized:?}, {of}");
+                    };
+                    assert_eq!((small, back), (smaller, SMALL));
+                    assert!(back_at < end + 700 * MS, "{back_at:?}, {of}");
+                }
+            }
+        }
+    }
+}
+
+/// The scroll may stop just when it is about to be too long.
+#[test]
+fn a_film_that_fits_does_not_make_the_images_small() {
+    let mut smaller = 0;
+    for (bps, _) in SCALED {
+        for i in 0..100 {
+            let end = SECOND + 10 * MS * i;
+            let scroll = changes(SECOND..end, 60, scrolled);
+            let film = film_in_a_page(bps, 15 * MS, 0.5);
+            let film = changes(end + 12 * MS..9 * SECOND, 60, film);
+            let resized = on_a_line(bps, scroll.chain(film)).play().resized();
+            if let Some((at, _)) = resized.first() {
+                // It was the scroll, seen as soon as the image before was encoded.
+                assert!(*at < end + 10 * MS, "{at:?} after {end:?} at {bps}");
+                smaller += 1;
+            }
+        }
+    }
+    assert!(smaller > 50, "{smaller}");
+}
+
+#[test]
+fn what_does_not_fit_keeps_the_smaller_size_as_long_as_it_goes_on() {
+    for (bps, smaller) in SCALED {
+        // More than the line can take, at any size.
+        for part in [0.25, 1.0] {
+            let film = film_in_a_page(bps, 130 * MS, part);
+            let long = changes(SECOND..58 * SECOND, 30, film);
+            // With something else around it, now and then.
+            let around = changes(SECOND + 7 * MS..58 * SECOND, 3, caret);
+            let mut all: Vec<_> = long.chain(around).collect();
+            all.sort_by_key(|(at, _)| *at);
+            let mut stage = on_a_line(bps, all);
+            stage.end = stage.start + 61 * SECOND;
+            let resized = stage.play().resized();
+            let [(small_at, small), (back_at, back)] = resized[..] else {
+                panic!("{resized:?}, {part} at {bps}");
+            };
+            assert_eq!((small, back), (smaller, SMALL));
+            assert!(
+                small_at < 2 * SECOND && back_at > 58 * SECOND,
+                "{resized:?}"
+            );
+        }
+        // After a scroll of the whole page, it is seen once at full size.
+        let scroll = changes(SECOND..3 * SECOND, 60, scrolled);
+        let film = changes(
+            3 * SECOND..58 * SECOND,
+            30,
+            film_in_a_page(bps, 130 * MS, 0.25),
+        );
+        let mut stage = on_a_line(bps, scroll.chain(film));
+        stage.end = stage.start + 61 * SECOND;
+        let resized = stage.play().resized();
+        assert_eq!(resized.len(), 4, "{resized:?} at {bps}");
+        assert!(resized[2].0 < 13 * SECOND, "{resized:?} at {bps}");
     }
 }
 

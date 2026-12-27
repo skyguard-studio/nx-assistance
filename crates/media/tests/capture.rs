@@ -145,7 +145,7 @@ fn capture_colour(capturer: &mut Capturer, window: &TestWindow, colour: [u8; 3])
     let started = Instant::now();
     while started.elapsed() < SECOND {
         window.paint(colour);
-        if let CaptureEvent::Frame(frame) = capturer.next(Duration::from_millis(50)).unwrap()
+        if let CaptureEvent::Frame { frame, .. } = capturer.next(Duration::from_millis(50)).unwrap()
             && window_colour(&frame) == colour
         {
             return frame;
@@ -260,12 +260,48 @@ fn first_frame_does_not_wait_for_a_change() {
     let mut capturer = Capturer::new(&gpu).unwrap();
     let started = Instant::now();
     while started.elapsed() < SECOND {
-        if let CaptureEvent::Frame(frame) = capturer.next(Duration::from_millis(50)).unwrap() {
+        if let CaptureEvent::Frame { frame, .. } = capturer.next(Duration::from_millis(50)).unwrap()
+        {
             assert_eq!(window_colour(&frame), RED);
             return;
         }
     }
     panic!("a still screen gave no frame");
+}
+
+/// It is what tells a film in a page from the page going by.
+#[test]
+#[ignore = "hardware"]
+fn a_frame_tells_how_much_of_the_screen_changed() {
+    let _screen = screen();
+    let gpu = Gpu::primary().unwrap();
+    let mut capturer = Capturer::new(&gpu).unwrap();
+    let window = TestWindow::open();
+    let (width, height) = physical_size();
+    let of_window = f64::from(TestWindow::SIDE.pow(2)) / f64::from(width * height);
+    let started = Instant::now();
+    let mut parts = Vec::new();
+    for colour in [RED, BLUE].into_iter().cycle() {
+        if started.elapsed() > 2 * SECOND {
+            break;
+        }
+        window.paint(colour);
+        let event = capturer.next(Duration::from_millis(50)).unwrap();
+        if let CaptureEvent::Frame { frame, changed } = event
+            && window_colour(&frame) == colour
+        {
+            parts.push(changed);
+        }
+    }
+    parts.sort_by(f64::total_cmp);
+    // Something else may be moving on the screen, but not all the time.
+    let (least, most) = (parts[0], *parts.last().unwrap());
+    println!(
+        "{} frames; the window is {of_window:.5} of the screen; changed from {least:.5} to {most:.5}",
+        parts.len()
+    );
+    assert!(least >= of_window * 0.99 && most <= 1.0);
+    assert!(least <= of_window * 1.5, "{least}");
 }
 
 #[test]

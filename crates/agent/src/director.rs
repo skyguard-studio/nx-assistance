@@ -69,6 +69,8 @@ pub(crate) trait Works {
     fn now(&self) -> Instant;
     /// The next news of the screen, waiting for it up to `patience`.
     fn look(&mut self, patience: Duration) -> Result<Sight<Self::Image>, MediaError>;
+    /// How much of the screen it changed, from 0 to 1.
+    fn changed(&self, image: &Self::Image) -> f64;
     /// The one that it has to be encoded with, at that scale.
     fn size(&self, image: &Self::Image, scale: f64) -> (u32, u32);
     /// Starts to encode at that size, the first one as a keyframe.
@@ -146,7 +148,7 @@ pub(crate) fn show<W: Works>(
         }
         match sight {
             Sight::Image(image) => {
-                motion.changed(works.now());
+                motion.changed(works.now(), works.changed(&image));
                 last = Some(image);
                 new = true;
             }

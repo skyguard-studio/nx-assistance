@@ -114,6 +114,7 @@ fn even(side: u32) -> u32 {
 /// An image of the screen.
 struct Picture {
     captured: Frame,
+    changed: f64,
     /// Ready to be encoded at the last size that it was asked for.
     converted: Option<Frame>,
 }
@@ -142,8 +143,9 @@ where
 
     fn look(&mut self, patience: Duration) -> Result<Sight<Picture>, MediaError> {
         Ok(match (self.look)(patience)? {
-            CaptureEvent::Frame(captured) => Sight::Image(Picture {
-                captured,
+            CaptureEvent::Frame { frame, changed } => Sight::Image(Picture {
+                captured: frame,
+                changed,
                 converted: None,
             }),
             CaptureEvent::Cursor(message) => Sight::Pointer(message),
@@ -151,6 +153,10 @@ where
             // The next image tells its size too.
             CaptureEvent::Resized { .. } | CaptureEvent::Idle => Sight::Nothing,
         })
+    }
+
+    fn changed(&self, image: &Picture) -> f64 {
+        image.changed
     }
 
     fn size(&self, image: &Picture, scale: f64) -> (u32, u32) {

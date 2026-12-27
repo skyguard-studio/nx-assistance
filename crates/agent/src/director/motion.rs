@@ -22,6 +22,9 @@ const MOVES_FOR: Duration = Duration::from_millis(300);
 /// encoder and a whole new image, so there is one change every 5 s at most, on
 /// average, however often something starts and stops.
 const REDUCE_AGAIN: Duration = Duration::from_secs(10);
+/// How much of what a movement changed has to change for it to go on. A page that
+/// goes by is drawn whole each time, and a film in it is only a part.
+const SAME_MOVEMENT: f64 = 0.9;
 
 /// Decides when the images are smaller: while something moves without stopping
 /// and it is so much that the line cannot keep up. At full size it would look
@@ -29,6 +32,12 @@ const REDUCE_AGAIN: Duration = Duration::from_secs(10);
 ///
 /// What somebody reads or writes is always at full size. So is a film that fits:
 /// there would be no more images of it, and the text around it would suffer.
+///
+/// What goes on after a movement does not make it last if it changes less of the
+/// screen, however long its images take: encoders use up the bitrate, so that does
+/// not say whether it would fit at full size. If it does not, it gets smaller by
+/// itself. Some programs draw everything again for something small, and then it is
+/// the images that say it: they take nearly nothing.
 #[derive(Default)]
 pub(super) struct Motion {
     /// When the line was free after the last new image, until there is another.
@@ -45,6 +54,10 @@ pub(super) struct Motion {
     reduced_at: Option<Instant>,
     /// When it was last known to go on.
     moved_at: Option<Instant>,
+    /// How much of the screen the last image changed.
+    changed: f64,
+    /// And the one that was too much, after moving for long enough.
+    moving: f64,
 }
 
 impl Motion {
@@ -57,15 +70,17 @@ impl Motion {
         self.free_at.get_or_insert(now);
     }
 
-    /// There is a new image.
-    pub(super) fn changed(&mut self, now: Instant) {
+    /// There is a new image, which changes that part of the screen.
+    pub(super) fn changed(&mut self, now: Instant, part: f64) {
+        self.changed = part;
         let rested = |free_at: Instant| free_at + STILL_AFTER < now;
         if self.free_at.take().is_some_and(rested) {
             self.since = None;
         }
-        if self.since.is_some() {
-            self.moved_at = Some(now);
+        if self.since.is_none() || part < self.moving * SAME_MOVEMENT {
+            return;
         }
+        self.moved_at = Some(now);
         if self.in_doubt_until.take().is_some() {
             self.reduced = Some(1.0);
             self.reduced_at = Some(now);
@@ -81,8 +96,12 @@ impl Motion {
     /// The scale of the next image. `wanted` is that of what moves too much.
     pub(super) fn scale(&mut self, now: Instant, wanted: f64) -> f64 {
         // It gets even smaller at once, but not larger: that is for the end.
-        let goes_on = wanted < 1.0 && !self.is_over(now);
-        self.reduced = self.reduced.filter(|_| goes_on).map(|s| s.min(wanted));
+        if self.reduced.is_some() && (wanted == 1.0 || self.is_over(now)) {
+            self.reduced = None;
+            // What comes next is something else.
+            self.since = None;
+        }
+        self.reduced = self.reduced.map(|scale| scale.min(wanted));
         self.reduced.unwrap_or(1.0)
     }
 
@@ -112,6 +131,7 @@ impl Motion {
         let may_again = self.reduced_at.is_none_or(|at| at + REDUCE_AGAIN <= now);
         if wanted < 1.0 && long_enough && may_again && !is_reduced {
             self.in_doubt_until = Some(now + STILL_AFTER);
+            self.moving = self.changed;
         }
     }
 }

@@ -611,7 +611,7 @@ A 1 Mbps salen de 2 a 5 veces más imágenes, con más o menos la mitad de retra
 
 **Por hardware, un texto que se desplaza a 2,5 Mbps tiene dos comportamientos**, sin que se sepa qué elige uno u otro. Unas veces el codificador hace imágenes baratas, de 5 KB, y salen de 46 a 53 por segundo; otras cada una le cuesta unos 21 KB, y salen 12, con 166 / 211 ms. Con el código final fue lo primero en 6 de 8 ejecuciones; las tres de la tabla lo son. A 2,9 Mbps lo fue en 5 de 5 (de 44 a 60 por segundo), y a 1,6 y 2 Mbps en ninguna de 6 (de 8 a 15). A 2,5 Mbps, aun el caso malo da más del doble de imágenes que el tamaño entero. Dar más bits por imagen cuando hay menos imágenes lo empujaba a ese caso, así que no se hace.
 
-Las imágenes solo se reducen con lo que se mueve sin parar y además no cabe en la red. No se reducen con una película que cabe (no gana imágenes, y el texto de alrededor se ve peor), ni la primera imagen de una sesión, ni una página nueva. Una página nueva saldría antes si fuera más pequeña (a 1 Mbps, 385 ms a 0,75 frente a 733 por hardware, y 320 frente a 782 por software), pero su texto no pasa de 16,7 dB a 0,75 ni de 13,3 a 0,5: no se lee hasta que vuelve a su tamaño.
+Las imágenes solo se reducen con lo que se mueve sin parar y además no cabe en la red. No se reducen con una película que cabe (no gana imágenes, y el texto de alrededor se ve peor), tampoco si antes se desplazó la página, ni la primera imagen de una sesión, ni una página nueva. Una página nueva saldría antes si fuera más pequeña (a 1 Mbps, 385 ms a 0,75 frente a 733 por hardware, y 320 frente a 782 por software), pero su texto no pasa de 16,7 dB a 0,75 ni de 13,3 a 0,5: no se lee hasta que vuelve a su tamaño.
 
 **El cambio de tamaño**, con un texto que se desplaza más rápido de lo que puede seguir cualquier codificador:
 
@@ -626,18 +626,32 @@ Las imágenes solo se reducen con lo que se mueve sin parar y además no cabe en
 Cuatro ejecuciones de cada caso.
 
 - El otro codificador se abre mientras la conexión todavía lleva la imagen anterior, y por eso la pausa es menor que lo que tarda en abrirse. Con una película con ruido esa imagen es más pequeña y no lo tapa del todo: por hardware, entre una imagen y la siguiente pasan hasta 341 y 361 ms, más que los 300 de la meta. Para bajarlo haría falta tener el segundo codificador abierto de antemano, y las placas limitan cuántos puede haber.
-- **La meta de 1 s no se cumple siempre a 1 Mbps**: por software nunca, y por hardware en 2 de 4 ejecuciones sí. Para saber que algo sigue moviéndose hacen falta dos imágenes enteras, y cada una tarda allí de 0,6 a 0,9 s en salir. Para decidirlo antes habría que mirar cuánto de la pantalla cambió, que Windows lo dice junto con cada captura, durante la primera. A 2 Mbps, por hardware, en 3 de 6 ejecuciones el cambio llegó a los 2 s: mientras tanto salían unas 15 imágenes enteras por segundo, que es donde está el límite para achicarlas.
+- **La meta de 1 s no se cumple siempre a 1 Mbps**: por software nunca, y por hardware en 2 de 4 ejecuciones sí. Para saber que algo sigue moviéndose hacen falta dos imágenes enteras, y cada una tarda allí de 0,6 a 0,9 s en salir. Para decidirlo antes habría que mirar también, durante la primera, cuánto de la pantalla cambia, que hoy solo se usa para saber cuándo termina. A 2 Mbps, por hardware, en 3 de 6 ejecuciones el cambio llegó a los 2 s: mientras tanto salían unas 15 imágenes enteras por segundo, que es donde está el límite para achicarlas.
 - El codificador no se cambia más de dos veces cada 10 s: se achica y vuelve. En las 70 ejecuciones con movimiento, entre 1 y 2,9 Mbps, lo hizo justo dos veces, y nunca volvió al tamaño entero en mitad del movimiento.
 
-**Si algo pequeño sigue moviéndose** después (un círculo de carga de 32 a 200 píxeles, 8, 30 o 60 veces por segundo), el resto de la página tiene que volver a leerse. Desde que el texto se detiene hasta que las imágenes vuelven a ser enteras (el "antes", solo con 30 y 60 por segundo):
+**Si después sigue moviéndose otra cosa**, el resto de la página tiene que volver a leerse. Lo que tarda cada imagen no dice si lo que sigue cabría entero: el codificador gasta el bitrate que tiene, y una película que cabe da imágenes de 11 a 30 ms a los dos tamaños. Se mira cuánto de la pantalla cambia, que Windows lo dice con cada captura: si es menos del 90 % de lo que cambiaba lo que hizo achicar, eso ya terminó. En un Edge de verdad, una página que se desplaza cambia siempre el 74,06 % de la pantalla, también con un video dentro, y ese video solo, siempre el 25,14 %.
 
-| | Antes de quitar el límite | Ahora |
-|---|---|---|
-| Hardware, 2,5 y 1 Mbps | de 0,50 a 0,60 s | de 0,47 a 0,69 s |
-| Software, 2,5 Mbps | **no volvía mientras durara** | de 0,56 a 0,93 s |
-| Software, 1 Mbps | de 1,51 a 1,56 s | de 0,47 a 0,91 s |
+Un texto que se desplaza de 5 a 7 s, y desde ahí hasta los 22 s una película de 960 × 540 con grano, a 30 por segundo. Desde que el texto se detiene hasta que se abre otra vez el codificador del tamaño entero (por hardware, la primera imagen tarda otros 0,25 s), una ejecución de cada caso:
 
-El codificador por software afina el resto de la página con una imagen grande de vez en cuando, y una sola ya se tomaba por movimiento. Ahora hacen falta dos.
+| | Grano suave: con el código anterior | Ahora | Grano fuerte: con el código anterior | Ahora |
+|---|---|---|---|---|
+| Hardware, 2,5 Mbps | 0,43 s (en otra medida, con otro grano, no volvía) | 0,33 s | **no volvía** | 0,37 s |
+| Software, 2,5 Mbps | **no volvía** | 0,33 s | **no volvía** | 0,33 s |
+| Hardware, 1 Mbps | 0,53 s | 0,40 s | **no volvía** | 0,40 s |
+| Software, 1 Mbps | **no volvía** | 0,30 s | **no volvía** | 0,43 s |
+
+Salen las mismas imágenes por segundo que con la película sola, que nunca se reduce: 30, y con el grano fuerte a 1 Mbps, 18,4 por hardware y 16,4 por software.
+
+Lo mismo con un círculo de carga de 32, 96 o 200 píxeles, 8, 30 o 60 veces por segundo:
+
+| | Con el límite de imágenes por segundo | Mirando solo lo que tarda cada imagen | Ahora |
+|---|---|---|---|
+| Hardware, 2,5 y 1 Mbps | de 0,50 a 0,60 s | de 0,47 a 0,69 s | de 0,35 a 0,49 s |
+| Software, 2,5 Mbps | **no volvía mientras durara** | de 0,56 a 0,93 s | de 0,37 a 0,44 s |
+| Software, 1 Mbps | de 1,51 a 1,56 s | de 0,47 a 0,91 s | de 0,35 a 0,49 s |
+
+- **Lo que no cabe y sigue** se queda pequeño hasta que termina, sin volver a probar. Solo si viene después de algo mayor se ve una vez entero: con una película con ruido de 1280 × 720 tras el mismo texto, vuelve a los 0,33 a 0,43 s y se achica otra vez unos 10 s después del primer cambio (a los 15,6 a 16,2 s), y ahí se queda.
+- **No distingue una película que cambia tanto como lo anterior**: una a pantalla completa justo después de algo a pantalla completa, sin 0,3 s de pausa entre las dos, o la de un programa que siempre dibuja toda su ventana. Si además llena el bitrate, se queda pequeña hasta que termine o se detenga. Solo si sus imágenes casi no ocupan se sabe por ellas.
 
 **Lo que se midió antes de hacerlo**, una sola ejecución de cada caso, sirvió para elegir los tamaños:
 

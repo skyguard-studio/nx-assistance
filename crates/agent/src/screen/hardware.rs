@@ -120,6 +120,10 @@ impl<W: Works> Works for Noting<W> {
         self.works.look(patience)
     }
 
+    fn changed(&self, image: &W::Image) -> f64 {
+        self.works.changed(image)
+    }
+
     fn size(&self, image: &W::Image, scale: f64) -> (u32, u32) {
         self.works.size(image, scale)
     }
@@ -187,9 +191,13 @@ fn watch_sizes(
         while let Some((_, frame)) = changes.next_if(|(at, _)| start.elapsed() >= *at) {
             newest = Some(frame);
         }
-        Ok(newest.map_or(CaptureEvent::Idle, |frame| {
-            CaptureEvent::Frame(common::at(frame, Instant::now()))
-        }))
+        Ok(
+            newest.map_or(CaptureEvent::Idle, |frame| CaptureEvent::Frame {
+                frame: common::at(frame, Instant::now()),
+                // As a program that always draws everything again.
+                changed: 1.0,
+            }),
+        )
     };
     let studio = Studio {
         look,

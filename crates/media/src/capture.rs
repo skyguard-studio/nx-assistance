@@ -3,13 +3,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use nx_protocol::ControlMessage;
-use windows::Win32::Foundation::{E_ACCESSDENIED, POINT};
+use windows::Win32::Foundation::{E_ACCESSDENIED, POINT, RECT};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_TEXTURE2D_DESC, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
-    DXGI_OUTDUPL_POINTER_SHAPE_INFO, IDXGIOutput1, IDXGIOutputDuplication,
+    DXGI_OUTDUPL_MOVE_RECT, DXGI_OUTDUPL_POINTER_SHAPE_INFO, IDXGIOutput1, IDXGIOutputDuplication,
 };
 use windows::core::Interface;
 
@@ -28,7 +28,12 @@ const GIVE_UP: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 pub enum CaptureEvent {
-    Frame(Frame),
+    Frame {
+        frame: Frame,
+        /// How much of the screen has been drawn again since the one before, from
+        /// 0 to 1. Some programs always draw their whole window.
+        changed: f64,
+    },
     /// `ControlMessage::Cursor` or `ControlMessage::CursorShape`. The position
     /// is that of the hot spot. A shape comes before its first use, and again
     /// only if meanwhile its slot has had another one.
@@ -36,10 +41,7 @@ pub enum CaptureEvent {
     /// Windows is showing a screen that this process may not capture.
     Protected(bool),
     /// Following frames have this size.
-    Resized {
-        width: u32,
-        height: u32,
-    },
+    Resized { width: u32, height: u32 },
     /// Nothing changed within the timeout.
     Idle,
 }
@@ -276,7 +278,10 @@ impl Desktop for Duplicator {
         // Without a present time only the pointer changed, or it is the black
         // image that comes first; Windows then sends the whole screen.
         if update.info.LastPresentTime != 0 {
-            events.push_back(CaptureEvent::Frame(update.copy(&self.gpu, self.rotation)?));
+            events.push_back(CaptureEvent::Frame {
+                changed: update.changed(),
+                frame: update.copy(&self.gpu, self.rotation)?,
+            });
         }
         Ok(())
     }
@@ -366,6 +371,44 @@ impl<'a> Update<'a> {
                 .GetFramePointerShape(size, data.as_mut_ptr().cast(), &mut needed, &mut info)
         }?;
         Ok(Shape::decode(&info, &data).map(|shape| (info.HotSpot, shape)))
+    }
+
+    /// The part of the screen that has been drawn again. All of it if Windows
+    /// does not say.
+    fn changed(&self) -> f64 {
+        let area = |r: RECT| f64::from(r.right - r.left) * f64::from(r.bottom - r.top);
+        let screen = f64::from(self.desc.Width) * f64::from(self.desc.Height);
+        // If access was lost, the next acquire reports it.
+        let areas = self.changed_areas().unwrap_or_default();
+        let changed: f64 = areas.into_iter().map(area).sum();
+        match changed {
+            0.0 => 1.0,
+            _ => f64::min(changed / screen, 1.0),
+        }
+    }
+
+    /// Where there is something that has moved, or that is different.
+    fn changed_areas(&self) -> windows::core::Result<Vec<RECT>> {
+        // For both together, so enough for any of the two.
+        let size = self.info.TotalMetadataBufferSize;
+        let room = |each: usize| (size as usize).div_ceil(each);
+        let mut moves = vec![Default::default(); room(size_of::<DXGI_OUTDUPL_MOVE_RECT>())];
+        let mut areas = vec![RECT::default(); room(size_of::<RECT>())];
+        let (mut moves_size, mut areas_size) = (0, 0);
+        // SAFETY: the buffers have at least the size given, and the rest are out
+        // parameters.
+        unsafe {
+            self.loan
+                .0
+                .GetFrameMoveRects(size, moves.as_mut_ptr(), &mut moves_size)?;
+            self.loan
+                .0
+                .GetFrameDirtyRects(size, areas.as_mut_ptr(), &mut areas_size)?;
+        }
+        areas.truncate(areas_size as usize / size_of::<RECT>());
+        moves.truncate(moves_size as usize / size_of::<DXGI_OUTDUPL_MOVE_RECT>());
+        areas.extend(moves.iter().map(|moved| moved.DestinationRect));
+        Ok(areas)
     }
 
     fn copy(&self, gpu: &Gpu, rotation: Rotation) -> Result<Frame, MediaError> {
@@ -596,7 +639,7 @@ mod tests {
             loop {
                 assert!(started.elapsed() < Duration::from_secs(1), "no frame");
                 match capturer.next(ms(50)).unwrap() {
-                    CaptureEvent::Frame(_) => break,
+                    CaptureEvent::Frame { .. } => break,
                     CaptureEvent::Protected(_) | CaptureEvent::Resized { .. } => {
                         panic!("nothing changed")
                     }

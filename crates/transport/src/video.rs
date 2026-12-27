@@ -274,9 +274,14 @@ impl VideoBudget {
 
     fn set_estimate(&mut self, now: Instant, estimate: Bitrate) {
         let rate = Self::share_of(estimate);
-        // What is still owed takes more or less time from now on.
+        // What is still owed takes more or less time from now on. The messages,
+        // which are the last part, still have their limit.
         if let Some(owed) = self.paid_at.and_then(|at| at.checked_duration_since(now)) {
-            self.paid_at = Some(now + owed.mul_f64(self.rate / rate));
+            let messages = owed.min(self.held);
+            let gone = self.held - messages;
+            let changed = |time: Duration| time.mul_f64(self.rate / rate);
+            self.held = MESSAGES_HOLD_VIDEO.min(gone + changed(messages));
+            self.paid_at = Some(now + changed(owed - messages) + self.held - gone);
         }
         self.rate = rate;
     }
@@ -528,6 +533,38 @@ mod tests {
         budget.spend(start, 10_625);
         budget.make_room(start, 10_625);
         assert_eq!(budget.open_at(), Some(start + 200 * MS - VIDEO_SLACK));
+    }
+
+    #[test]
+    fn messages_hold_the_video_back_for_no_longer_if_the_estimate_falls() {
+        let start = Instant::now();
+        // How long the image before still takes, that of the messages, how much of
+        // both goes by, and when the next image may leave, all in ms.
+        for (image, messages, gone, expected) in [
+            (0, 100, 0, 250),
+            (0, 100, 60, 190),
+            (10, 100, 0, 350),
+            (10, 100, 5, 300),
+            (50, 100, 50, 250),
+            (10, 1000, 0, 350),
+        ] {
+            let mut budget = VideoBudget::new(Bitrate::mbps(1));
+            // 100 ms at 85 % of 1 Mbps.
+            let bytes = |ms: usize| ms * 10_625 / 100;
+            budget.spend(start, bytes(image));
+            budget.make_room(start, bytes(messages));
+            let now = start + MS * gone;
+            budget.set_estimate(now, Bitrate::kbps(100));
+            // And no others, however many there are.
+            for _ in 0..2 {
+                let waits = budget.open_at().unwrap() + VIDEO_SLACK - now;
+                assert!(
+                    waits.abs_diff(MS * expected) < MS,
+                    "{waits:?} for {image}, {messages}, {gone}"
+                );
+                budget.make_room(now, 1_000_000);
+            }
+        }
     }
 
     #[test]

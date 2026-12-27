@@ -3,6 +3,33 @@ import { clear, show } from "./render";
 type ChannelName = "pointer" | "input" | "control";
 type ViewerState = "connecting" | "connected" | "lost";
 
+/** The most that the client PC may send in a message, and of the shapes of its
+ * cursor: what `nx-protocol` says. */
+const MAX_MESSAGE_BYTES = 16 * 1024;
+const MAX_CURSOR_SIDE = 48;
+export const CURSOR_SLOTS = 64;
+
+/** Where the cursor of the client PC is, with the shape of that slot. `screenW` is
+ * how many pixels like those of the shapes fit across its screen. */
+export type CursorPosition = {
+  type: "cursor";
+  x: number;
+  y: number;
+  visible: boolean;
+  slot: number;
+  screenW: number;
+};
+/** What a slot has from now on, whatever it had. */
+export type CursorShape = {
+  type: "cursorShape";
+  slot: number;
+  w: number;
+  h: number;
+  hotX: number;
+  hotY: number;
+  rgba: Uint8ClampedArray<ArrayBuffer>;
+};
+
 /** Longest wait for addresses to put in the offer, as a relay may not answer. */
 const GATHERING_LIMIT_MS = 2000;
 
@@ -153,4 +180,36 @@ function h264Only(): RTCRtpCodec[] {
   const h264 = named("video/h264");
   if (h264.length === 0) throw new Error("this browser cannot receive H.264");
   return [...h264, ...named("video/rtx")];
+}
+
+/**
+ * What a control message says of the cursor. `null` if it is about something
+ * else, or if it is not as it should: the client PC may be hostile.
+ */
+export function decodeCursor(data: Uint8Array): CursorPosition | CursorShape | null {
+  if (data.length > MAX_MESSAGE_BYTES) return null;
+  try {
+    const message: unknown = JSON.parse(new TextDecoder().decode(data));
+    if (typeof message !== "object" || message === null) return null;
+    const { type, slot } = message as Record<string, unknown>;
+    if (!isBelow(slot, CURSOR_SLOTS)) return null;
+    if (type === "cursor") {
+      const { x, y, visible, screenW } = message as Record<string, unknown>;
+      if (!isBelow(x, 65536) || !isBelow(y, 65536) || typeof visible !== "boolean") return null;
+      return isBelow(screenW, 65536) && screenW > 0 ? { type, x, y, visible, slot, screenW } : null;
+    }
+    if (type !== "cursorShape") return null;
+    const { w, h, hotX, hotY, rgba } = message as Record<string, unknown>;
+    if (!isBelow(w, MAX_CURSOR_SIDE + 1) || !isBelow(h, MAX_CURSOR_SIDE + 1)) return null;
+    // The hot spot is one of its pixels, so it has some.
+    if (!isBelow(hotX, w) || !isBelow(hotY, h) || typeof rgba !== "string") return null;
+    const pixels = Uint8ClampedArray.from(atob(rgba), (byte) => byte.charCodeAt(0));
+    return pixels.length === w * h * 4 ? { type, slot, w, h, hotX, hotY, rgba: pixels } : null;
+  } catch {
+    return null;
+  }
+}
+
+function isBelow(value: unknown, limit: number): value is number {
+  return Number.isInteger(value) && (value as number) >= 0 && (value as number) < limit;
 }

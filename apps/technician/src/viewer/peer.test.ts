@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { ViewerPeer } from "./peer";
+import { CURSOR_SLOTS, decodeCursor, ViewerPeer } from "./peer";
 
 type Codec = { mimeType: string; clockRate: number; sdpFmtpLine?: string };
 
@@ -309,4 +309,62 @@ test("closing releases everything and says nothing more", () => {
   pc.becomes("closed");
   pc.channel("control").dispatchEvent(new MessageEvent("message", { data: new ArrayBuffer(1) }));
   expect(called).not.toHaveBeenCalled();
+});
+
+// What the client PC writes: see `wire_format_is_tagged_camel_case_with_base64` in `nx-protocol`.
+const POSITION = { type: "cursor", x: 1, y: 65535, visible: true, slot: 5, screenW: 1920 };
+const SHAPE = { type: "cursorShape", slot: 63, w: 1, h: 2, hotX: 0, hotY: 1, rgba: "//////////8=" };
+
+const decode = (message: unknown) => decodeCursor(new TextEncoder().encode(JSON.stringify(message)));
+
+test("it understands what the client PC says of its cursor", () => {
+  expect(decode(POSITION)).toEqual(POSITION);
+  expect(decode(SHAPE)).toEqual({ ...SHAPE, rgba: new Uint8ClampedArray(8).fill(255) });
+  const largest = { ...SHAPE, w: 48, h: 48, hotX: 47, hotY: 47, rgba: btoa("\x07".repeat(48 * 48 * 4)) };
+  expect(decode(largest)).toMatchObject({ w: 48, h: 48 });
+});
+
+test("a message about something else is not one of the cursor", () => {
+  for (const message of [{ type: "stats", fps: 60 }, { type: "end", slot: 5 }, null, 5, "cursor", []]) {
+    expect(decode(message)).toBeNull();
+  }
+});
+
+test("a cursor that is not as it should is rejected", () => {
+  const bad = (field: string) => [undefined, null, "1", -1, 0.5, 1e9, [1], ...(field === "visible" ? [1] : [true])];
+  for (const message of [POSITION, SHAPE]) {
+    for (const field of Object.keys(message)) {
+      for (const value of bad(field)) {
+        expect(decode({ ...message, [field]: value }), `${field}: ${String(value)}`).toBeNull();
+      }
+    }
+  }
+  for (const change of [
+    { ...POSITION, slot: CURSOR_SLOTS },
+    { ...POSITION, x: 65536 },
+    { ...POSITION, screenW: 0 },
+    { ...POSITION, screenW: 65536 },
+    { ...SHAPE, slot: CURSOR_SLOTS },
+    // The hot spot is out of it, and it has no pixels.
+    { ...SHAPE, hotX: 1 },
+    { ...SHAPE, hotY: 2 },
+    { ...SHAPE, w: 0, rgba: "" },
+    { ...SHAPE, h: 0, hotY: 0, rgba: "" },
+    // Its pixels are not as many as they should, or are not base64.
+    { ...SHAPE, w: 2 },
+    { ...SHAPE, rgba: "////////" },
+    { ...SHAPE, rgba: "///////////////" },
+    { ...SHAPE, rgba: "not base64!" },
+    { ...SHAPE, w: 49, h: 1, hotY: 0, rgba: btoa("\x07".repeat(49 * 4)) },
+    { ...SHAPE, w: 1, h: 49, rgba: btoa("\x07".repeat(49 * 4)) },
+  ]) {
+    expect(decode(change), JSON.stringify(change).slice(0, 90)).toBeNull();
+  }
+});
+
+test("a message larger than the channel allows is not even read", () => {
+  const long = JSON.stringify(POSITION) + " ".repeat(16 * 1024);
+  expect(decodeCursor(new TextEncoder().encode(long))).toBeNull();
+  expect(decodeCursor(new TextEncoder().encode(long.slice(0, 16 * 1024)))).toEqual(POSITION);
+  expect(decodeCursor(new Uint8Array([0xff, 0xfe]))).toBeNull();
 });

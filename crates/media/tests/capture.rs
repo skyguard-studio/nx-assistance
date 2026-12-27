@@ -315,6 +315,7 @@ fn cursor_matches_the_system_pointer() {
                 y,
                 visible,
                 slot,
+                ..
             }) => cursor = Some((x, y, visible, slot)),
             _ => {}
         }

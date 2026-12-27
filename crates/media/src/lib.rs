@@ -28,7 +28,7 @@ pub use capture::{CaptureEvent, Capturer};
 pub use convert::Converter;
 pub use encode::{EncodedFrame, Encoder, EncoderConfig, EncoderKind};
 pub use gpu::{Frame, Gpu, Rotation};
-pub use quality::{FIRST_ESTIMATE, QualityController};
+pub use quality::{FIRST_ESTIMATE, QualityController, StreamParams};
 pub use slot::LatestSlot;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

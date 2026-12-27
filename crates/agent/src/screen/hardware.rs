@@ -60,9 +60,7 @@ impl Line for Audience<'_> {
 
     fn send(&self, frame: EncodedFrame) {
         let now = Instant::now();
-        // As the transport does: 85 % of the capacity is for the images.
-        let capacity = f64::from(self.capacity[self.so_far() - 1].1) * 0.85;
-        let takes = Duration::from_secs_f64(frame.annex_b.len() as f64 * 8.0 / capacity);
+        let takes = time_of(&frame, self.capacity[self.so_far() - 1].1);
         self.free_at.set(self.free_at.get().max(now) + takes);
         self.sent.borrow_mut().push((now - self.start, frame));
     }
@@ -89,6 +87,69 @@ impl Line for Audience<'_> {
     }
 }
 
+/// What it takes to leave. As in the transport, 85 % of the capacity is for the
+/// images.
+fn time_of(frame: &EncodedFrame, capacity: u32) -> Duration {
+    let bits = frame.annex_b.len() as f64 * 8.0;
+    Duration::from_secs_f64(bits / (f64::from(capacity) * 0.85))
+}
+
+/// An encoder: when it was asked for, what it took, and its size.
+#[derive(Debug)]
+struct Opened {
+    at: Duration,
+    took: Duration,
+    size: (u32, u32),
+}
+
+/// Keeps which encoders there have been.
+struct Noting<W> {
+    works: W,
+    start: Instant,
+    opened: Vec<Opened>,
+}
+
+impl<W: Works> Works for Noting<W> {
+    type Image = W::Image;
+
+    fn now(&self) -> Instant {
+        self.works.now()
+    }
+
+    fn look(&mut self, patience: Duration) -> Result<Sight<W::Image>, MediaError> {
+        self.works.look(patience)
+    }
+
+    fn size(&self, image: &W::Image, scale: f64) -> (u32, u32) {
+        self.works.size(image, scale)
+    }
+
+    fn open(&mut self, size: (u32, u32), bitrate_bps: u32) -> Result<(), MediaError> {
+        let at = self.start.elapsed();
+        self.works.open(size, bitrate_bps)?;
+        let took = self.start.elapsed() - at;
+        self.opened.push(Opened { at, took, size });
+        Ok(())
+    }
+
+    fn set_bitrate(&mut self, bps: u32) -> Result<(), MediaError> {
+        self.works.set_bitrate(bps)
+    }
+
+    fn encode(
+        &mut self,
+        image: &mut W::Image,
+        again: Option<Instant>,
+        keyframe: bool,
+    ) -> Result<Option<Encoded>, MediaError> {
+        self.works.encode(image, again, keyframe)
+    }
+
+    fn is_hardware(&self) -> bool {
+        self.works.is_hardware()
+    }
+}
+
 /// The images that leave, and when, of a screen that changes at those times.
 fn watch(
     gpu: &Gpu,
@@ -96,6 +157,18 @@ fn watch(
     changes: &[(Duration, &Frame)],
     capacity: Capacity,
 ) -> Vec<(Duration, EncodedFrame)> {
+    let (sent, opened) = watch_sizes(gpu, kind, changes, capacity);
+    assert_eq!(opened.len(), 1, "it changed its size");
+    sent
+}
+
+/// And the encoders that there have been.
+fn watch_sizes(
+    gpu: &Gpu,
+    kind: EncoderKind,
+    changes: &[(Duration, &Frame)],
+    capacity: Capacity,
+) -> (Vec<(Duration, EncodedFrame)>, Vec<Opened>) {
     let screen = Screen {
         size: None,
         prefer: kind,
@@ -118,9 +191,10 @@ fn watch(
             CaptureEvent::Frame(common::at(frame, Instant::now()))
         }))
     };
-    let mut studio = Studio {
+    let studio = Studio {
         look,
         converter: Converter::new(gpu).unwrap(),
+        size: SIZE,
         encoder: None,
         gpu,
         screen: &screen,
@@ -133,9 +207,15 @@ fn watch(
         free_at: Cell::new(start),
         sent: RefCell::default(),
     };
-    director::show(&audience, &mut studio, SIZE).unwrap();
-    assert_eq!(studio.encoder.as_ref().map(Encoder::kind), Some(kind));
-    audience.sent.into_inner()
+    let mut noting = Noting {
+        works: studio,
+        start,
+        opened: Vec::new(),
+    };
+    director::show(&audience, &mut noting, SIZE).unwrap();
+    let encoder = noting.works.encoder.as_ref();
+    assert_eq!(encoder.map(Encoder::kind), Some(kind));
+    (audience.sent.into_inner(), noting.opened)
 }
 
 fn painted(gpu: &Gpu, pixels: &[[u8; 4]]) -> (Frame, Vec<u8>) {
@@ -304,6 +384,55 @@ fn a_text_gets_sharp_after_a_scroll() {
     let changes: Vec<_> = (0..).map(at).zip(pages.iter().map(|p| &p.0)).collect();
     let capacity = [(Duration::ZERO, 5_000_000)];
     ends_sharp(&gpu, "scroll", &changes, &capacity, &pages[30].1);
+}
+
+#[test]
+#[ignore = "hardware"]
+fn what_moves_too_much_is_smaller_and_then_gets_sharp_at_full_size() {
+    let gpu = Gpu::primary().unwrap();
+    // Faster than any encoder can follow.
+    let pages: Vec<_> = (0..8).map(|i| scrolled(&gpu, i * 211)).collect();
+    let moving = 5000 * MS..8000 * MS;
+    let at = |i: u32| moving.start + Duration::from_micros(16_667) * i;
+    // It takes two whole images to know, which may be more than 1 s at 1 Mbps.
+    for (capacity, smaller, within) in [
+        (2_500_000, (1440, 810), 1000 * MS),
+        (1_000_000, (960, 540), 2000 * MS),
+    ] {
+        for kind in KINDS {
+            let film = (0..180).map(|i| (at(i), &pages[(i as usize + 1) % 8].0));
+            let changes: Vec<_> = [(300 * MS, &pages[0].0)].into_iter().chain(film).collect();
+            let capacity = [(Duration::ZERO, capacity)];
+            let (sent, opened) = watch_sizes(&gpu, kind, &changes, &capacity);
+            let [_, small, back] = &opened[..] else {
+                panic!("{opened:?}");
+            };
+            assert_eq!((small.size, back.size), (smaller, SIZE));
+            let sent_since = |opened: &Opened| sent.partition_point(|(at, _)| *at < opened.at);
+            let (first_small, first_back) = (sent_since(small), sent_since(back));
+            // The line has nothing to carry for that long.
+            let (at, before) = &sent[first_small - 1];
+            let free_at = *at + time_of(before, capacity[0].1);
+            let pause = sent[first_small].0.saturating_sub(free_at);
+            let decoder = decoder();
+            let likeness = decoder.likeness(
+                &shown_last(&decoder, &sent[first_back..]),
+                &pages[180 % 8].1,
+            );
+            println!(
+                "{capacity:?}, {kind:?}: smaller after {:.2?}, opened in {:.0?} and {:.0?}, \
+                 pause {pause:.0?}; back after {:.2?}; {likeness:.1} dB",
+                sent[first_small].0 - moving.start,
+                small.took,
+                back.took,
+                sent[first_back].0 - moving.end,
+            );
+            assert!(sent[first_small].0 < moving.start + within);
+            assert!(pause < 300 * MS && back.took < 300 * MS);
+            assert!(back.at < moving.end + 600 * MS);
+            assert!(likeness >= 34.0, "{likeness:.1} dB");
+        }
+    }
 }
 
 #[test]

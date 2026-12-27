@@ -1,6 +1,7 @@
 //! Messages sent directly between the two PCs over WebRTC data channels.
 
 use std::fmt;
+use std::num::NonZeroU16;
 
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -80,6 +81,9 @@ pub enum ControlMessage {
         visible: bool,
         #[serde(deserialize_with = "slot")]
         slot: u8,
+        /// How many pixels like those of the shapes fit across the screen. The
+        /// images say nothing of that: they are smaller at times.
+        screen_w: NonZeroU16,
     },
     /// What that slot has from now on, whatever it had. RGBA pixels, from 1 to
     /// `MAX_CURSOR_SIDE` on each side, with the hot spot on one of them. Decoding

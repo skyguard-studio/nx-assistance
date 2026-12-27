@@ -1,5 +1,7 @@
 //! Turns what Windows says about the pointer into protocol messages.
 
+use std::num::NonZeroU16;
+
 use nx_protocol::{CURSOR_SLOTS, ControlMessage, MAX_CURSOR_SIDE};
 use windows::Win32::Graphics::Dxgi::{
     DXGI_OUTDUPL_POINTER_SHAPE_INFO, DXGI_OUTDUPL_POINTER_SHAPE_TYPE,
@@ -70,6 +72,9 @@ impl CursorTracker {
             y: over(self.corner.1 + self.hot_spot.1, screen.1),
             visible: self.visible,
             slot: self.shapes.last().map_or(0, |(slot, _)| *slot),
+            screen_w: u16::try_from(screen.0).map_or(NonZeroU16::MAX, |w| {
+                NonZeroU16::new(w).unwrap_or(NonZeroU16::MIN)
+            }),
         }
     }
 }
@@ -364,7 +369,8 @@ mod tests {
                 x: 65535,
                 y: 0,
                 visible: false,
-                slot: 0
+                slot: 0,
+                screen_w: NonZeroU16::new(1920).unwrap()
             }
         );
     }

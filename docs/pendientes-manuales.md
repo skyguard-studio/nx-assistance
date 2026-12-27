@@ -51,3 +51,14 @@ Todas necesitan las dos apps (desde la Tarea 12) y dos PC, con una sesión en ma
 - [ ] **Autorización de Windows y pantalla de bloqueo**
   - **Qué hacer:** desde la PC del técnico, escribir "Bloc de notas" en el menú Inicio y pulsar Ctrl+Mayús+Intro, que lo abre como administrador. Con la ventana de autorización a la vista, mover el mouse, hacer clic y escribir. Responder "No" en la PC del cliente y, sin tocar nada más, escribir allí unas letras. Repetirlo terminando la sesión mientras la ventana está a la vista. Repetir con Windows+L en la PC del cliente, y volver a entrar.
   - **Resultado esperado:** mientras dura, lo que hace el técnico no tiene efecto y ve el mismo aviso. Al volver al escritorio, el aviso desaparece solo en menos de medio segundo y el control sigue funcionando sin reiniciar la sesión. Desde ese momento no queda ninguna tecla apretada en la PC del cliente, tampoco si la sesión ya terminó: las letras salen en minúscula y no actúan como atajos.
+
+## Tarea 10: calidad y cursor
+
+Necesitan las dos apps (desde la Tarea 12) y dos PC.
+
+- [ ] **El cursor del técnico**
+  - **Qué hacer:** con permiso de control, pasar el mouse por un texto, un enlace, el borde de una ventana y una ventana ocupada de la PC del cliente. Escribir unas letras en el Bloc de notas sin mover el mouse. Dejar el mouse quieto sobre la imagen y mover el de la PC del cliente. Sacarlo de la imagen. Repetirlo sin permiso de control, con la ventana del visor a pantalla completa y pequeña, y con la escala de Windows del técnico en 100 % y en 150 %.
+  - **Resultado esperado:** el cursor toma la forma del de la PC del cliente y se mueve sin retraso, con la punta donde caen los clics. Mientras el técnico lo mueve nunca se ven dos. Al escribir desaparece, como allí. Si lo mueve la persona del cliente, o si el técnico no tiene control o está fuera de la imagen, se ve dibujado donde está allí. Su tamaño acompaña al de la imagen.
+- [ ] **Una red lenta**
+  - **Qué hacer:** limitar la conexión de una de las dos PC a 1 Mbps y después a 2,5. En la PC del cliente, desplazar una página larga durante unos 5 segundos y detenerse; reproducir un video a pantalla completa; escribir en el Bloc de notas.
+  - **Resultado esperado:** mientras la página se desplaza la imagen pierde nitidez pero avanza, y al detenerse el texto vuelve a verse nítido. Al cambiar no hay un parpadeo negro ni un salto de la imagen, y el mouse sigue cayendo en su sitio. Al escribir, el texto nunca pierde nitidez.

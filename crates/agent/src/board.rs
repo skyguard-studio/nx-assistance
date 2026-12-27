@@ -135,6 +135,8 @@ impl Board {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU16;
+
     use futures_util::FutureExt;
     use nx_protocol::EndReason;
 
@@ -157,6 +159,7 @@ mod tests {
             y: 0,
             visible: true,
             slot,
+            screen_w: NonZeroU16::MIN,
         }
     }
 

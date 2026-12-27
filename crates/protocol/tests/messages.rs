@@ -1,4 +1,5 @@
 use std::fmt::Debug;
+use std::num::NonZeroU16;
 
 use nx_protocol::*;
 use proptest::collection::vec;
@@ -124,6 +125,7 @@ fn round_trips_every_variant() {
             y: 2,
             visible: false,
             slot: CURSOR_SLOTS - 1,
+            screen_w: NonZeroU16::MAX,
         },
         cursor_shape(32, 16),
         ControlMessage::ScreenProtected(true),
@@ -195,9 +197,12 @@ fn wire_format_is_tagged_camel_case_with_base64() {
             x: 1,
             y: u16::MAX,
             visible: true,
-            slot: 5
+            slot: 5,
+            screen_w: NonZeroU16::new(1920).unwrap()
         }),
-        serde_json::json!({"type": "cursor", "x": 1, "y": 65535, "visible": true, "slot": 5})
+        serde_json::json!({
+            "type": "cursor", "x": 1, "y": 65535, "visible": true, "slot": 5, "screenW": 1920
+        })
     );
 }
 
@@ -299,16 +304,27 @@ fn rejects_invalid_cursor_shapes() {
 }
 
 #[test]
-fn rejects_slots_that_nobody_keeps() {
-    let position = |slot: u32| {
-        format!(r#"{{"type":"cursor","x":0,"y":0,"visible":true,"slot":{slot}}}"#).into_bytes()
+fn rejects_positions_that_mean_nothing() {
+    let decode = |slot: u32, screen_w: u32| {
+        let position = format!(
+            r#"{{"type":"cursor","x":0,"y":0,"visible":true,"slot":{slot},"screenW":{screen_w}}}"#
+        );
+        decode_channel::<ControlMessage>(position.as_bytes())
     };
-    assert!(decode_channel::<ControlMessage>(&position(63)).is_ok());
-    for slot in [64, 255, 256, u32::MAX] {
+    assert!(decode(63, 1).is_ok());
+    // A slot that nobody keeps, or a screen without pixels.
+    for (slot, screen_w) in [
+        (64, 1),
+        (255, 1),
+        (256, 1),
+        (u32::MAX, 1),
+        (0, 0),
+        (0, 65536),
+    ] {
         assert_eq!(
-            decode_channel::<ControlMessage>(&position(slot)),
+            decode(slot, screen_w),
             Err(DecodeError::Malformed),
-            "{slot}"
+            "{slot}, {screen_w}"
         );
     }
 }
@@ -438,6 +454,7 @@ fn debug_never_shows_positions() {
             y: 4661,
             visible: true,
             slot: 7,
+            screen_w: NonZeroU16::MIN,
         }),
     ] {
         assert!(!text.contains("466"), "{text}");

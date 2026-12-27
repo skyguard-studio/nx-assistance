@@ -1,9 +1,6 @@
+import { type Point, type Position, imageArea, place, positionAt } from "./area";
 import type { ViewerPeer } from "./peer";
 
-/** A place on the image: 0 is its first pixel and 65535 its last one. */
-type Position = { x: number; y: number };
-type Point = { clientX: number; clientY: number };
-type Area = { left: number; top: number; width: number; height: number };
 type PhysicalKey = { scancode: number; extended: boolean };
 
 /** What the client PC reads: `InputEvent` in `nx-protocol`. */
@@ -178,18 +175,8 @@ export class ViewerInput {
     return document.activeElement === this.#video && document.hasFocus();
   }
 
-  /** `null` outside of the image, except while a button is down: then it is the
-   * nearest point of its edge. */
   #position(e: Point): Position | null {
-    const { videoWidth, videoHeight } = this.#video;
-    const area = imageArea(this.#video.getBoundingClientRect(), videoWidth, videoHeight);
-    // From the first pixel to the last one: the edges of the other screen can
-    // be reached, whatever the size of the image here.
-    const pixel = 1 / devicePixelRatio;
-    area.width -= pixel;
-    area.height -= pixel;
-    // The image may begin or end in the middle of a pixel.
-    return place(e, area, this.#buttons.size > 0 ? Infinity : pixel);
+    return positionAt(e, this.#video, this.#buttons.size > 0);
   }
 
   /** The position goes in the same channel, as the movements may arrive later or
@@ -221,31 +208,6 @@ export class ViewerInput {
  */
 export function toRemote(e: Point, video: DOMRect, w: number, h: number): Position | null {
   return place(e, imageArea(video, w, h), 0);
-}
-
-function imageArea(video: Area, w: number, h: number): Area {
-  const isWider = video.width * h > video.height * w;
-  const width = isWider ? (video.height * w) / h : video.width;
-  const height = isWider ? video.height : (video.width * h) / w;
-  return {
-    left: video.left + (video.width - width) / 2,
-    top: video.top + (video.height - height) / 2,
-    width,
-    height,
-  };
-}
-
-/** Up to `margin` outside of the area it is its nearest point. */
-function place(e: Point, area: Area, margin: number): Position | null {
-  const x = along(e.clientX - area.left, area.width, margin);
-  const y = along(e.clientY - area.top, area.height, margin);
-  return x === null || y === null ? null : { x, y };
-}
-
-function along(at: number, length: number, margin: number): number | null {
-  // Also if there is no image yet, whose size is not a number.
-  if (!(length > 0) || at < -margin || at > length + margin) return null;
-  return Math.round((Math.min(Math.max(at, 0), length) / length) * 65535);
 }
 
 /** What fits in the message. */

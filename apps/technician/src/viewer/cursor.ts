@@ -15,10 +15,7 @@ const NEARBY = 3;
 const ARRIVES_WITHIN_MS = 200;
 
 /** A shape that came from the client PC, and how it was drawn for CSS. */
-type Shape = {
-  image: HTMLCanvasElement;
-  hotX: number;
-  hotY: number;
+type Shape = CursorShape & {
   scale?: number;
   url?: string;
   css?: string;
@@ -32,6 +29,9 @@ type Shape = {
  * where it is if the technician has no control or is somewhere else, and also if
  * it is not where the technician has left theirs: somebody else moves it, or it
  * does not obey. Not while the technician moves, as it always comes behind.
+ *
+ * The client PC may be hostile and send without end. So a message is only kept,
+ * and what is done with the last ones is done once for each frame.
  */
 export class ViewerCursor {
   readonly #video: HTMLVideoElement;
@@ -45,6 +45,10 @@ export class ViewerCursor {
   readonly #drawn = document.createElement("canvas");
   /** By slot, so there are never more than slots. */
   readonly #shapes: (Shape | undefined)[] = [];
+  /** The next frame, if something is to be shown with it. */
+  #turn: number | undefined;
+  /** There is never more than one image being encoded for CSS. */
+  #isEncoding = false;
   /** What the client PC said last. */
   #remote: CursorPosition | undefined;
   /** Where the technician points to, if it is on the image. */
@@ -83,28 +87,29 @@ export class ViewerCursor {
   /** Takes a control message. It ignores those that are not about the cursor. */
   hear(data: Uint8Array): void {
     const message = this.#stopping.signal.aborted ? null : decodeCursor(data);
-    if (message?.type === "cursorShape") this.#keep(message);
-    if (message?.type === "cursor") this.#remote = message;
-    if (message) this.#show();
+    if (!message) return;
+    if (message.type === "cursor") {
+      this.#remote = message;
+    } else {
+      forget(this.#shapes[message.slot]);
+      this.#shapes[message.slot] = message;
+    }
+    this.#turn ??= requestAnimationFrame(() => {
+      this.#turn = undefined;
+      this.#show();
+    });
   }
 
   /** Leaves everything as it was, for good. */
   stop(): void {
     this.#stopping.abort();
     clearTimeout(this.#patience);
+    if (this.#turn !== undefined) cancelAnimationFrame(this.#turn);
     this.#resized.disconnect();
     this.#frame.remove();
     this.#video.style.cursor = "";
     this.#shapes.splice(0).forEach(forget);
-  }
-
-  #keep({ slot, w, h, hotX, hotY, rgba }: CursorShape): void {
-    const image = document.createElement("canvas");
-    image.width = w;
-    image.height = h;
-    image.getContext("2d")!.putImageData(new ImageData(rgba, w, h), 0, 0);
-    forget(this.#shapes[slot]);
-    this.#shapes[slot] = { image, hotX, hotY };
+    this.#remote = undefined;
   }
 
   #onPointer(own: Position | null): void {
@@ -146,8 +151,8 @@ export class ViewerCursor {
   }
 
   /** What a pixel of the shape takes on the page. Not a number without an image. */
-  #scaleOf({ image }: Shape, screenW: number): number {
-    const largest = MAX_SIDE / Math.max(image.width, image.height);
+  #scaleOf({ w, h }: Shape, screenW: number): number {
+    const largest = MAX_SIDE / Math.max(w, h);
     return Math.min(areaOf(this.#video).width / screenW, largest);
   }
 
@@ -156,45 +161,56 @@ export class ViewerCursor {
     const point = shape && pointAt(position, this.#video);
     this.#frame.style.display = point ? "" : "none";
     if (!point) return;
-    const { image, hotX, hotY } = shape;
+    const { w, h, hotX, hotY } = shape;
     const scale = this.#scaleOf(shape, position.screenW);
-    // Another size also clears it.
-    this.#drawn.width = image.width;
-    this.#drawn.height = image.height;
-    this.#drawn.getContext("2d")!.drawImage(image, 0, 0);
+    paint(this.#drawn, shape);
     const area = areaOf(this.#video);
     lay(this.#frame, area);
     lay(this.#drawn, {
       left: point.clientX - area.left - hotX * scale,
       top: point.clientY - area.top - hotY * scale,
-      width: image.width * scale,
-      height: image.height * scale,
+      width: w * scale,
+      height: h * scale,
     });
   }
 
   /** Gives that shape to the cursor of this PC. */
   #dress(shape: Shape, screenW: number): void {
-    const { image, hotX, hotY } = shape;
-    const scale = this.#scaleOf(shape, screenW);
     // Until it is ready it goes on with the one that it had.
     if (shape.css) this.#video.style.cursor = shape.css;
-    if (!(scale > 0) || scale === shape.scale) return;
-    shape.scale = scale;
+    const scale = this.#scaleOf(shape, screenW);
+    // At the end of the one that is being encoded it comes back here.
+    if (!(scale > 0) || scale === shape.scale || this.#isEncoding) return;
+    const { w, h, hotX, hotY } = shape;
+    const image = document.createElement("canvas");
+    paint(image, shape);
     const scaled = document.createElement("canvas");
-    scaled.width = Math.max(1, Math.round(image.width * scale));
-    scaled.height = Math.max(1, Math.round(image.height * scale));
+    scaled.width = Math.max(1, Math.round(w * scale));
+    scaled.height = Math.max(1, Math.round(h * scale));
     scaled.getContext("2d")!.drawImage(image, 0, 0, scaled.width, scaled.height);
+    this.#isEncoding = true;
     scaled.toBlob((blob) => {
-      // Meanwhile there may be another size, or another shape in its slot.
-      if (!blob || shape.scale !== scale || !this.#shapes.includes(shape)) return;
-      forget(shape);
-      shape.url = URL.createObjectURL(blob);
-      const x = Math.min(Math.floor(hotX * scale), scaled.width - 1);
-      const y = Math.min(Math.floor(hotY * scale), scaled.height - 1);
-      shape.css = `url("${shape.url}") ${x} ${y}, default`;
+      this.#isEncoding = false;
+      // Meanwhile there may be another shape in its slot.
+      if (this.#shapes.includes(shape)) {
+        forget(shape);
+        // Also if it could not be: it would not be the next time either.
+        shape.scale = scale;
+        shape.url = blob ? URL.createObjectURL(blob) : undefined;
+        const x = Math.min(Math.floor(hotX * scale), scaled.width - 1);
+        const y = Math.min(Math.floor(hotY * scale), scaled.height - 1);
+        shape.css = shape.url && `url("${shape.url}") ${x} ${y}, default`;
+      }
       this.#show();
     });
   }
+}
+
+/** Puts the pixels of the shape in it, and nothing else. */
+function paint(canvas: HTMLCanvasElement, { w, h, rgba }: CursorShape): void {
+  canvas.width = w;
+  canvas.height = h;
+  canvas.getContext("2d")!.putImageData(new ImageData(rgba, w, h), 0, 0);
 }
 
 function lay({ style }: HTMLElement, { left, top, width, height }: Area): void {

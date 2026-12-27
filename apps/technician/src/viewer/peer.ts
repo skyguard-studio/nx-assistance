@@ -203,8 +203,12 @@ export function decodeCursor(data: Uint8Array): CursorPosition | CursorShape | n
     if (!isBelow(w, MAX_CURSOR_SIDE + 1) || !isBelow(h, MAX_CURSOR_SIDE + 1)) return null;
     // The hot spot is one of its pixels, so it has some.
     if (!isBelow(hotX, w) || !isBelow(hotY, h) || typeof rgba !== "string") return null;
-    const pixels = Uint8ClampedArray.from(atob(rgba), (byte) => byte.charCodeAt(0));
-    return pixels.length === w * h * 4 ? { type, slot, w, h, hotX, hotY, rgba: pixels } : null;
+    const bytes = atob(rgba);
+    if (bytes.length !== w * h * 4) return null;
+    // `from` with a function takes 15 times as long, and there may be thousands.
+    const pixels = new Uint8ClampedArray(bytes.length);
+    for (let i = 0; i < bytes.length; i++) pixels[i] = bytes.charCodeAt(i);
+    return { type, slot, w, h, hotX, hotY, rgba: pixels };
   } catch {
     return null;
   }

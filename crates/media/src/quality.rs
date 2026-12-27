@@ -69,15 +69,11 @@ impl QualityController {
         }
     }
 
-    /// Takes the last estimate, in bits per second, and returns what there should
-    /// be from now on if it is worth changing. Going up also takes time, so call
-    /// it although the estimate is the same.
-    pub fn on_bandwidth(&mut self, bps: u32, now: Instant) -> Option<StreamParams> {
-        let before = self.params();
+    /// Takes the last estimate, in bits per second. Going up also takes time, so
+    /// call it although the estimate is the same.
+    pub fn on_bandwidth(&mut self, bps: u32, now: Instant) {
         self.level = self.level(bps, now);
         self.bitrate_bps = self.bitrate(bps);
-        let params = self.params();
-        (params != before).then_some(params)
     }
 
     /// Down at once, and up to the best one where the estimate is steady.

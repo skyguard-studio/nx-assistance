@@ -5,6 +5,12 @@ use nx_media::QualityController;
 const MBPS: u32 = 1_000_000;
 const MS: Duration = Duration::from_millis(1);
 
+/// The bitrate after an estimate.
+fn bitrate(quality: &mut QualityController, estimate: u32, now: Instant) -> u32 {
+    quality.on_bandwidth(estimate, now);
+    quality.params().bitrate_bps
+}
+
 /// One that was at the top, and when.
 fn at_the_top() -> (QualityController, Instant) {
     let mut quality = QualityController::new();
@@ -18,10 +24,8 @@ fn bitrate_follows_the_estimate_from_below() {
     let mut quality = QualityController::new();
     let now = Instant::now();
     for estimate in [10 * MBPS, 2 * MBPS, 6 * MBPS] {
-        let params = quality.on_bandwidth(estimate, now).unwrap();
-        assert_eq!(params, quality.params());
         // The transport lets 85 % through. It has to be less, but not much.
-        let share = f64::from(params.bitrate_bps) / f64::from(estimate);
+        let share = f64::from(bitrate(&mut quality, estimate, now)) / f64::from(estimate);
         assert!((0.75..0.83).contains(&share), "{share}");
     }
 }
@@ -30,36 +34,43 @@ fn bitrate_follows_the_estimate_from_below() {
 fn bitrate_has_limits() {
     let mut quality = QualityController::new();
     let now = Instant::now();
-    let mut bitrate = |estimate| {
-        let params = quality.on_bandwidth(estimate, now);
-        params.map(|params| params.bitrate_bps)
-    };
-    assert_eq!(bitrate(100_000), Some(300_000));
-    assert_eq!(bitrate(0), None);
-    assert_eq!(bitrate(100 * MBPS), Some(20 * MBPS));
-    assert_eq!(bitrate(u32::MAX), None);
+    for (estimate, expected) in [
+        (100_000, 300_000),
+        (0, 300_000),
+        (100 * MBPS, 20 * MBPS),
+        (u32::MAX, 20 * MBPS),
+    ] {
+        assert_eq!(bitrate(&mut quality, estimate, now), expected, "{estimate}");
+    }
 }
 
 #[test]
 fn small_changes_do_not_reach_the_encoder() {
     let (mut quality, now) = at_the_top();
-    quality.on_bandwidth(10 * MBPS, now).unwrap();
-    for estimate in [10_500_000, 9_600_000, 11_000_000, 9_800_000] {
-        assert_eq!(quality.on_bandwidth(estimate, now), None);
+    for (estimate, expected) in [
+        (10 * MBPS, 8 * MBPS),
+        (10_500_000, 8 * MBPS),
+        (9_600_000, 8 * MBPS),
+        (11 * MBPS, 8 * MBPS),
+        (9_800_000, 8 * MBPS),
+        // What was ignored does not add up to nothing.
+        (12 * MBPS, 9_600_000),
+        (11 * MBPS, 8_800_000),
+    ] {
+        assert_eq!(bitrate(&mut quality, estimate, now), expected, "{estimate}");
     }
-    // What was ignored does not add up to nothing.
-    let mut bitrate = |estimate| quality.on_bandwidth(estimate, now).unwrap().bitrate_bps;
-    assert_eq!(bitrate(12 * MBPS), 9_600_000);
-    assert_eq!(bitrate(11 * MBPS), 8_800_000);
 }
 
 #[test]
 fn a_slow_climb_ends_at_the_top() {
     let (mut quality, now) = at_the_top();
     quality.on_bandwidth(4 * MBPS, now);
-    let changes = (4..=30).filter_map(|n| quality.on_bandwidth(n * MBPS, now));
-    assert!(changes.count() <= 13);
-    assert_eq!(quality.params().bitrate_bps, 20 * MBPS);
+    let mut bitrates: Vec<_> = (4..=30)
+        .map(|n| bitrate(&mut quality, n * MBPS, now))
+        .collect();
+    bitrates.dedup();
+    assert!(bitrates.len() <= 14, "{bitrates:?}");
+    assert_eq!(bitrates.last(), Some(&(20 * MBPS)));
 }
 
 #[test]

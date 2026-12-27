@@ -490,7 +490,7 @@ Con la pantalla quieta no se codifica ni se envía nada, solo se mira cada 1 ms 
 
 ## Tarea 10: calidad según la red y cursor (26 y 27 de diciembre de 2026)
 
-**Veredicto: ningún perfil empeora más de un 10 %, y en una red lenta lo que se mueve sin parar deja de ser una serie de fotos.** El p95 de `lan` es de 82 a 83 ms (meta: 100) con 57 fps (meta: 55) y el de `internet`, de 122 a 135 (meta: 140). Con 1 Mbps, un texto que se desplaza pasa de unas 2 imágenes por segundo a entre 6 y 8. Dos metas no se cumplen siempre: a 1 Mbps el tamaño menor tarda de 0,9 a 1,8 s en llegar (meta: 1 s), y por hardware, con una película con ruido, el cambio deja hasta 361 ms entre dos imágenes (meta: 300).
+**Veredicto: el retraso de los clics no empeora más de un 10 % en ningún perfil (p50 y p95), y en una red lenta lo que se mueve sin parar deja de ser una serie de fotos.** Con pérdidas (`loss`), los peores momentos sí pueden ser más largos: está debajo de la tabla. El p95 de `lan` es de 82 a 83 ms (meta: 100) con 57 fps (meta: 55) y el de `internet`, de 122 a 135 (meta: 140). Con 1 Mbps, un texto que se desplaza pasa de unas 2 imágenes por segundo a entre 6 y 8. Dos metas no se cumplen siempre: a 1 Mbps el tamaño menor tarda de 0,9 a 1,8 s en llegar (meta: 1 s), y por hardware, con una película con ruido, el cambio deja hasta 361 ms entre dos imágenes (meta: 300).
 
 ### Condiciones
 
@@ -542,6 +542,17 @@ Con la pantalla quieta no se codifica ni se envía nada, solo se mira cada 1 ms 
 | `slow` después 3 | 312,3 / 350,0 / 376,5 | 254,7 / 289,1 / 348,4 | 60,5 % | 47,9 | 278 | 0,24 | 53 | 164,0 |
 
 En ms. Los promedios de los p95 de los clics: `lan`, de 86 a 83; `internet`, de 134 a 127; `loss`, de 198 a 211; `software`, de 82 a 82; `slow`, de 347 a 345. El de `loss` cambia mucho de una ejecución a otra, de 155 a 280 entre todas las que se hicieron con un código u otro: con 200 clics y un 5 % de paquetes perdidos, cae justo en el borde de los que tocan una pérdida. Las dos primeras ejecuciones de "después" de `lan`, `internet` y `software` son de antes de otra corrección, que solo afecta a redes de menos de 3 Mbps.
+
+**En `loss` hay más tiempo por encima de 250 ms, y no se sabe cuánto es del código.** En la tabla pasa de entre 0 y 0,2 % a entre 0,9 y 1,3 %, y el peor instante, de 248 a 344 ms a 428 a 685. Los dos lados son de sesiones distintas, y entre sesiones cambia mucho: en la de "después", el código con límite dio también de 1,0 a 1,3 %, con 466 a 646 ms en el peor instante, así que no es por haber quitado el límite. Pero ese código ya es de esta tarea. Las cuatro sesiones en las que "antes" se alternó con algún código de esta tarea, todos anteriores al final:
+
+| Sesión | "Antes": tiempo con más de 250 ms; peor instante (ms) | Con código de esta tarea |
+|---|---|---|
+| 1 | 0,7 %; 516 | 0,1 %; 291 |
+| 2 | 0 y 1,4 %; 247 y 445 | 0,5, 0,6, 3,1 y 2,4 %; 434, 358, 626 y 476 |
+| 3 | 0 y 0,2 %; 248 y 343 | 0 y 0,5 %; 243 y 436 |
+| 4 | 0,2 y 0 %; 344 y 251 | 0,5 y 1,0 %; 357 y 467 |
+
+En tres de las cuatro salió más con el código de esta tarea. Son pocas ejecuciones para saber si es él, y no se descarta.
 
 Con límite de imágenes por segundo y sin él, alternando. "Sin límite" junta el código final con los dos pasos anteriores, que solo cambian lo que cuentan los mensajes y en la sonda casi no hay. Promedios:
 

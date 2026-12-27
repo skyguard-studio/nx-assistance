@@ -452,26 +452,28 @@ async fn readiness_follows_the_connection() {
 #[tokio::test]
 async fn messages_take_the_place_of_video() {
     let _turn = turn().await;
-    let (host, _technician) = connect(LOOPBACK).await;
-    let video = host.video_sender();
-    assert!(finish(thread::spawn(move || video.wait_ready())).await);
-    // They take 300 ms of what there is for video.
+    let (mut host, mut technician) = connect(LOOPBACK).await;
+    technician.wait_open(3).await;
+    let start = Instant::now();
+    // They go first, and take more than the 250 ms that messages may.
     for _ in 0..8 {
         host.send(Channel::Control, vec![b' '; MAX_CHANNEL_BYTES])
             .unwrap();
     }
-    let start = Instant::now();
-    while host.ready_for_video() {
-        assert!(start.elapsed() < PATIENCE, "they do not count");
-        tokio::time::sleep(Duration::from_millis(1)).await;
+    host.send_video(frame(0, true, 1_000));
+    let waited = technician.next_frame().await.received_at - start;
+    // Those are at the first estimate. What is left of them gets shorter when
+    // there turns out to be more capacity, and longer on a busy PC.
+    let mut most = FIRST_ESTIMATE;
+    while let Ok(event) = tokio::time::timeout(Duration::ZERO, host.next_event()).await {
+        if let HostEvent::Bandwidth(bps) = event.expect("still connected") {
+            most = most.max(bps);
+        }
     }
-    let busy_since = Instant::now();
-    while !host.ready_for_video() {
-        assert!(start.elapsed() < PATIENCE, "it never leaves room");
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
-    let busy = busy_since.elapsed();
-    assert!(busy > Duration::from_millis(150), "{busy:?}");
+    let shorter = f64::from(FIRST_ESTIMATE) / f64::from(most);
+    let least = Duration::from_millis(250).mul_f64(shorter);
+    let least = least.saturating_sub(Duration::from_millis(40));
+    assert!(waited >= least, "{waited:?} of {least:?}");
 }
 
 #[tokio::test]

@@ -76,7 +76,8 @@ impl Result {
     /// one that comes before the last one has left takes its place. On a busy PC
     /// some do.
     fn assert_it_goes_on(&self) {
-        assert!(self.decoded > 1, "{} of {}", self.decoded, self.sent);
+        let (decoded, sent) = (self.decoded, self.sent);
+        assert!(decoded * 2 >= sent, "{decoded} of {sent}");
     }
 
     fn percentile(&self, percent: usize) -> Duration {

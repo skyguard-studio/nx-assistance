@@ -309,6 +309,7 @@ describe("with control", () => {
     point(...MIDDLE);
     // It comes behind: it goes by here, and then to the other place.
     cursor.hear(position(0));
+    frame();
     vi.advanceTimersByTime(50);
     cursor.hear(position(0, { x: 40000, y: 32768 }));
     expect(remote()).toBeNull();
@@ -772,8 +773,10 @@ test("stopping leaves everything as it was", () => {
   cursor.hear(position(0));
   point(...MIDDLE);
   ready();
+  // The other one is being encoded.
   cursor.hear(position(1));
-  expect(observers).toBe(1);
+  frame();
+  expect([encoding.length, observers]).toEqual([1, 1]);
   cursor.stop();
   ready();
   expect(box.removed).toBe(true);

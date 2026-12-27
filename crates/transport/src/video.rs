@@ -538,15 +538,17 @@ mod tests {
     #[test]
     fn messages_hold_the_video_back_for_no_longer_if_the_estimate_falls() {
         let start = Instant::now();
-        // How long the image before still takes, that of the messages, how much of
-        // both goes by, and when the next image may leave, all in ms.
-        for (image, messages, gone, expected) in [
-            (0, 100, 0, 250),
-            (0, 100, 60, 190),
-            (10, 100, 0, 350),
-            (10, 100, 5, 300),
-            (50, 100, 50, 250),
-            (10, 1000, 0, 350),
+        // How long the image before still takes, that of the messages, and how much
+        // of both goes by. The estimate after that, in kbps. And when the next image
+        // may leave, also if there are many more messages. All in ms.
+        for (image, messages, gone, estimate, expected, with_more) in [
+            (0, 100, 0, 100, 250, 250),
+            (0, 100, 60, 100, 190, 190),
+            (0, 100, 60, 500, 80, 190),
+            (10, 100, 0, 100, 350, 350),
+            (10, 100, 5, 100, 300, 300),
+            (50, 100, 50, 100, 250, 250),
+            (10, 1000, 0, 100, 350, 350),
         ] {
             let mut budget = VideoBudget::new(Bitrate::mbps(1));
             // 100 ms at 85 % of 1 Mbps.
@@ -554,13 +556,12 @@ mod tests {
             budget.spend(start, bytes(image));
             budget.make_room(start, bytes(messages));
             let now = start + MS * gone;
-            budget.set_estimate(now, Bitrate::kbps(100));
-            // And no others, however many there are.
-            for _ in 0..2 {
+            budget.set_estimate(now, Bitrate::kbps(estimate));
+            for expected in [expected, with_more] {
                 let waits = budget.open_at().unwrap() + VIDEO_SLACK - now;
                 assert!(
                     waits.abs_diff(MS * expected) < MS,
-                    "{waits:?} for {image}, {messages}, {gone}"
+                    "{waits:?} for {image}, {messages}, {gone}, {estimate}"
                 );
                 budget.make_room(now, 1_000_000);
             }

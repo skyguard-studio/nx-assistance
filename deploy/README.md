@@ -283,6 +283,18 @@ Los registros no guardan direcciones de los clientes, salvo cuando nginx no pued
   sudo systemctl restart coturn nx-server
   ```
 
+## Qué ve el servidor y qué no
+
+Se grabó todo lo que pasó por el servidor en una sesión completa, con un corte y su vuelta (28/12/2026, en una sola PC y con una imagen inventada). Después se buscó en la grabación, tal cual, en base64 y en hexadecimal.
+
+| Lo ve | No apareció |
+|---|---|
+| Los primeros 4 números del código | Los otros 8, que son los secretos |
+| El nombre del técnico y su clave, que es como demuestra quién es | Lo que se escribió |
+| Las direcciones de red de las dos PC, y cuándo empieza y termina la sesión | Los textos de la imagen |
+
+Quien administre el servidor puede saber entonces quién se conectó con quién y cuándo, pero no qué hizo.
+
 ## Pendiente: revisión de seguridad externa
 
 La aplicación comprueba que nadie, tampoco el servidor, se ponga en medio de las dos PC. Lo hace el módulo `crates/trust` con la biblioteca [`spake2`](https://crates.io/crates/spake2), que **no tiene una auditoría independiente**. La revisión externa de la etapa 5 tiene que cubrir `crates/trust` completo y cómo usa esa biblioteca. Hasta entonces, no usar con clientes.

@@ -1,17 +1,18 @@
 # Configuración del servidor de NX Assistance.
 #
-# Es una plantilla: hay que copiarla como config.toml y cambiar todo lo que dice
-# CAMBIAR. El archivo ya relleno contiene secretos: vive solo en el servidor y
-# nunca se guarda en este repositorio.
+# Es una plantilla: hay que cambiar todo lo que dice CAMBIAR. Los pasos están en
+# deploy/README.md. El archivo ya relleno contiene secretos: vive solo en el
+# servidor, en /etc/nx-assistance/config.toml, y nunca se guarda en este
+# repositorio.
 
 # Dónde escucha. El servidor no cifra: delante debe haber, en el mismo equipo,
 # un proxy con TLS (wss://). Por eso solo acepta direcciones de este equipo,
 # salvo que se añada allow_public_listen = true.
 listen = "127.0.0.1:8080"
 
-# El proxy añade la dirección del cliente al final de X-Forwarded-For. Sin un
-# proxy que lo haga, debe ser false. Con el proxy y en false, todos los clientes
-# contarían como uno solo para los límites.
+# El proxy (nginx/sitio.conf) pone la dirección del cliente al final de
+# X-Forwarded-For. Sin un proxy que lo haga, debe ser false. Con el proxy y en
+# false, todos los clientes contarían como uno solo para los límites.
 trust_forwarded_for = true
 
 # Una cuenta de prueba por técnico. Para crear una:

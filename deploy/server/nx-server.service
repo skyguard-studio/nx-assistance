@@ -1,0 +1,50 @@
+# El servidor de NX Assistance como servicio (systemd 255, el de Ubuntu 24.04).
+# Va en /etc/systemd/system/nx-server.service. Los pasos están en deploy/README.md.
+
+[Unit]
+Description=Servidor de NX Assistance
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/nx-server /etc/nx-assistance/config.toml
+User=nx-server
+Group=nx-server
+# Es como nx-server espera que le pidan terminar.
+KillSignal=SIGINT
+TimeoutStopSec=10
+Restart=on-failure
+RestartSec=5
+
+# Solo habla con nginx, que está en este mismo equipo.
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+# No necesita permisos, ni escribir en ningún lado, ni ver el resto del equipo.
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+# Cada clave que comprueba usa 19 MB, y comprueba 4 a la vez.
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

@@ -43,6 +43,8 @@ const GATHERING_LIMIT_MS = 2000;
 export class ViewerPeer {
   onControl: (data: Uint8Array) => void = () => {};
   onState: (s: ViewerState) => void = () => {};
+  /** The image arrives, but this browser does not show it. */
+  onImageFailed: () => void = () => {};
 
   readonly #pc: RTCPeerConnection;
   readonly #video: HTMLVideoElement;
@@ -82,12 +84,15 @@ export class ViewerPeer {
       { signal },
     );
     this.#pc.addEventListener("connectionstatechange", () => this.#reportState(), { signal });
-    show(video, this.#receiver.track);
+    show(video, this.#receiver.track, () => {
+      if (!signal.aborted) this.onImageFailed();
+    });
   }
 
-  /** The offer, with the addresses found in up to 2 s. */
+  /** The offer, with the addresses found in up to 2 s. It fails if the
+   * connection is closed before. */
   async createOffer(): Promise<string> {
-    await this.#pc.setLocalDescription();
+    await this.#unlessClosed(this.#pc.setLocalDescription());
     await this.#gathered();
     const offer = this.#pc.localDescription;
     if (!offer) throw new Error("the browser gave no offer");
@@ -95,7 +100,7 @@ export class ViewerPeer {
   }
 
   async acceptAnswer(sdp: string): Promise<void> {
-    await this.#pc.setRemoteDescription({ type: "answer", sdp });
+    await this.#unlessClosed(this.#pc.setRemoteDescription({ type: "answer", sdp }));
   }
 
   /** Does nothing if the channel is not open. */
@@ -123,6 +128,27 @@ export class ViewerPeer {
     return result;
   }
 
+  /** Sends the last control message, and closes once the client PC has it, or
+   * after `ms`. */
+  async sayGoodbye(data: Uint8Array, ms: number): Promise<void> {
+    const { control } = this.#channels;
+    if (control.readyState === "open") {
+      this.send("control", data);
+      await new Promise<void>((resolve) => {
+        const patience = setTimeout(resolve, ms);
+        const done = () => {
+          clearTimeout(patience);
+          resolve();
+        };
+        control.addEventListener("close", done);
+        this.#closing.signal.addEventListener("abort", done);
+        // It closes once all that was sent through it has arrived.
+        control.close();
+      });
+    }
+    this.close();
+  }
+
   /** Ends the connection. Nothing is reported after it. */
   close(): void {
     this.#closing.abort();
@@ -137,6 +163,17 @@ export class ViewerPeer {
     if (!state || state === this.#state) return;
     this.#state = state;
     this.onState(state);
+  }
+
+  /** What a closed connection was doing never ends, neither well nor badly. */
+  #unlessClosed<T>(work: Promise<T>): Promise<T> {
+    const { signal } = this.#closing;
+    return new Promise((resolve, reject) => {
+      const closed = () => reject(new Error("closed"));
+      if (signal.aborted) closed();
+      signal.addEventListener("abort", closed);
+      work.then(resolve, reject).finally(() => signal.removeEventListener("abort", closed));
+    });
   }
 
   #gathered(): Promise<void> {

@@ -1,0 +1,725 @@
+//! Against the real server, and against one that the test plays by hand.
+
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+
+use futures_util::{SinkExt, StreamExt};
+use nx_protocol::{Permissions, ToServer, decode_signal};
+use nx_signal::ServerAddress;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{WebSocketStream, accept_async};
+use tracing_subscriber::prelude::*;
+
+use super::*;
+use crate::page::Key;
+
+const CODE: &str = "4821 9035-1167";
+const KEY: &str = "token-de-prueba-de-ana";
+/// Of that key, with the weakest parameters of Argon2.
+const KEY_HASH: &str =
+    "$argon2id$v=19$m=8,t=1,p=1$c2FsIGRlIHBydWViYQ$W61Xbu3oUzzWdoF/7ua7Fu8eJ4Iz1JwbyKMgQBxjO9k";
+const OFFER: &str = "v=0 the offer";
+const ANSWER: &str = "v=0 the answer";
+/// Real time that anything may take.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// Real time, also with a stopped clock.
+async fn real_pause(time: Duration) {
+    let (done, waiting) = oneshot::channel();
+    std::thread::spawn(move || {
+        std::thread::sleep(time);
+        let _ = done.send(());
+    });
+    let _ = waiting.await;
+}
+
+/// Everything here is on time, or the test fails.
+async fn soon<T>(work: impl Future<Output = T>) -> T {
+    tokio::select! {
+        done = work => done,
+        () = real_pause(PATIENCE) => panic!("nothing arrived"),
+    }
+}
+
+/// Nothing comes in a while.
+async fn nothing<T>(work: impl Future<Output = T>) {
+    tokio::select! {
+        _ = work => panic!("something arrived"),
+        () = real_pause(Duration::from_millis(150)) => {}
+    }
+}
+
+// --- The program, without its window -----------------------------------------
+
+struct Pc {
+    key: Option<&'static str>,
+    hooks: Arc<Mutex<Vec<&'static str>>>,
+}
+
+struct Hooked(Arc<Mutex<Vec<&'static str>>>);
+
+impl Drop for Hooked {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().push("off");
+    }
+}
+
+impl Surroundings for Pc {
+    type Hook = Hooked;
+
+    fn key(&self) -> Option<String> {
+        self.key.map(Into::into)
+    }
+
+    fn hook(&self, page: Page) -> Hooked {
+        self.hooks.lock().unwrap().push("on");
+        page(PageEvent::Key(Key {
+            scancode: 51_234,
+            extended: false,
+            down: true,
+            repeat: false,
+        }));
+        Hooked(self.hooks.clone())
+    }
+}
+
+struct Program {
+    requests: mpsc::UnboundedSender<Request>,
+    events: mpsc::UnboundedReceiver<PageEvent>,
+    hooks: Arc<Mutex<Vec<&'static str>>>,
+    task: JoinHandle<()>,
+}
+
+type Pending<T> = oneshot::Receiver<Result<T, Problem>>;
+
+impl Program {
+    fn start(server: Option<ServerAddress>, key: Option<&'static str>) -> Self {
+        let (requests, to_attend) = mpsc::unbounded_channel();
+        let hooks = Arc::default();
+        let pc = Pc {
+            key,
+            hooks: Arc::clone(&hooks),
+        };
+        let task = tokio::spawn(run(server.map(Server::new), pc, to_attend));
+        let mut program = Self {
+            requests,
+            events: mpsc::unbounded_channel().1,
+            hooks,
+            task,
+        };
+        program.load_page();
+        program
+    }
+
+    fn load_page(&mut self) {
+        let (page, events) = mpsc::unbounded_channel();
+        self.events = events;
+        self.ask(Request::Watch(Arc::new(move |event| {
+            let _ = page.send(event);
+        })));
+    }
+
+    fn ask(&self, request: Request) {
+        self.requests.send(request).ok().unwrap();
+    }
+
+    fn connect(&self, code: &str) -> Pending<Vec<IceServer>> {
+        let (reply, answer) = oneshot::channel();
+        let code = code.into();
+        self.ask(Request::Connect { code, reply });
+        answer
+    }
+
+    fn offer(&self, sdp: &str) -> Pending<Accepted> {
+        let (reply, answer) = oneshot::channel();
+        let sdp = sdp.into();
+        self.ask(Request::Offer { sdp, reply });
+        answer
+    }
+
+    async fn event(&mut self) -> PageEvent {
+        soon(self.events.recv()).await.unwrap()
+    }
+
+    async fn no_event(&mut self) {
+        nothing(self.events.recv()).await;
+    }
+}
+
+async fn settled<T>(pending: Pending<T>) -> Result<T, Problem> {
+    soon(pending).await.unwrap()
+}
+
+// --- The other side ----------------------------------------------------------
+
+struct FakeServer(TcpListener);
+
+impl FakeServer {
+    async fn start() -> Self {
+        Self(TcpListener::bind("127.0.0.1:0").await.unwrap())
+    }
+
+    fn address(&self) -> ServerAddress {
+        let port = self.0.local_addr().unwrap().port();
+        ServerAddress::parse(&format!("ws://127.0.0.1:{port}/ws")).unwrap()
+    }
+
+    fn program(&self) -> Program {
+        Program::start(Some(self.address()), Some(KEY))
+    }
+
+    async fn accept(&self) -> Wire {
+        let (stream, _) = soon(self.0.accept()).await.unwrap();
+        Wire(soon(accept_async(stream)).await.unwrap())
+    }
+
+    /// The program asks for its place and gets it.
+    async fn join(&self) -> Wire {
+        let mut wire = self.accept().await;
+        let ToServer::TechJoin {
+            token, session_id, ..
+        } = wire.recv().await
+        else {
+            panic!("it did not ask for a place");
+        };
+        assert_eq!((&*token, &*session_id), (KEY, "4821"));
+        wire.joined("first").await;
+        wire
+    }
+
+    /// The same, and then a client's PC with that code.
+    async fn meet(&self, code: &str) -> (Wire, SecureChannel) {
+        let mut wire = self.join().await;
+        let code = AccessCode::parse(code).unwrap();
+        let (handshake, message) = Handshake::start(Role::Host, &code);
+        let technician = wire.relayed().await;
+        wire.relay(message).await;
+        (wire, handshake.finish(&technician).unwrap())
+    }
+
+    /// Until the program waits for the person, with the offer already verified.
+    async fn asked(&self) -> (Program, Wire, SecureChannel, Pending<Accepted>) {
+        let program = self.program();
+        let joining = program.connect(CODE);
+        let (mut wire, mut channel) = self.meet(CODE).await;
+        settled(joining).await.unwrap();
+        let answer = program.offer(OFFER);
+        let offer = channel.open(&wire.relayed().await).unwrap();
+        assert_eq!(offer, (Kind::Offer, OFFER.as_bytes().to_vec()));
+        (program, wire, channel, answer)
+    }
+
+    /// Until the page has the answer.
+    async fn answered(&self) -> (Program, Wire, SecureChannel) {
+        let (program, mut wire, mut channel, answer) = self.asked().await;
+        wire.relay(channel.seal(Kind::Answer, &accepted(true)).unwrap())
+            .await;
+        settled(answer).await.unwrap();
+        (program, wire, channel)
+    }
+}
+
+struct Wire(WebSocketStream<TcpStream>);
+
+impl Wire {
+    async fn send(&mut self, message: &FromServer) {
+        let text = String::from_utf8(encode(message)).unwrap();
+        soon(self.0.send(Message::text(text))).await.unwrap();
+    }
+
+    async fn joined(&mut self, token: &str) {
+        let ice = vec![IceServer {
+            urls: vec!["turns:relay.example:443".into()],
+            username: "user".into(),
+            credential: "relay-password".into(),
+        }];
+        let resume_token = token.into();
+        self.send(&FromServer::Joined { resume_token, ice }).await;
+    }
+
+    async fn relay(&mut self, payload: Vec<u8>) {
+        self.send(&FromServer::Relay { payload }).await;
+    }
+
+    /// `None` once the program has closed the connection.
+    async fn try_recv(&mut self) -> Option<ToServer> {
+        loop {
+            match soon(self.0.next()).await {
+                Some(Ok(Message::Text(text))) => {
+                    return Some(decode_signal(text.as_bytes()).unwrap());
+                }
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                _ => return None,
+            }
+        }
+    }
+
+    async fn recv(&mut self) -> ToServer {
+        self.try_recv().await.expect("the program closed")
+    }
+
+    async fn relayed(&mut self) -> Vec<u8> {
+        match self.recv().await {
+            ToServer::Relay { payload } => payload,
+            other => panic!("expected a relayed message, got {other:?}"),
+        }
+    }
+
+    async fn left(&mut self) {
+        assert_eq!(self.recv().await, ToServer::Leave);
+        assert_eq!(self.try_recv().await, None);
+    }
+
+    /// It says that the technician has finished, sealed, and leaves.
+    async fn told_and_left(&mut self, channel: &mut SecureChannel) {
+        let (kind, body) = channel.open(&self.relayed().await).unwrap();
+        assert_eq!(kind, Kind::End);
+        assert_eq!(body, encode(&EndReason::TechnicianFinished));
+        self.left().await;
+    }
+}
+
+fn accepted(control: bool) -> Vec<u8> {
+    encode(&Answer {
+        sdp: ANSWER.into(),
+        permissions: Permissions {
+            view: true,
+            control,
+        },
+    })
+}
+
+// --- Tests -------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_page_gets_the_answer_of_the_client_through_the_real_server() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("ws://{}/ws", listener.local_addr().unwrap());
+    let address = ServerAddress::parse(&address).unwrap();
+    let config = nx_server::Config {
+        accounts: vec![nx_server::Account::new("Ana".into(), KEY_HASH.into()).unwrap()],
+        ..Default::default()
+    };
+    tokio::spawn(async move { nx_server::serve(config, listener).await });
+
+    let server = Server::new(address.clone());
+    let (mut host, id) = soon(Signal::register(&server)).await.unwrap();
+    let code = AccessCode::generate(&id).unwrap();
+    let program = Program::start(Some(address), Some(KEY));
+    let joining = program.connect(&code.display());
+    let joined = soon(host.next()).await;
+    assert!(matches!(joined, Some(FromServer::PeerJoined { .. })));
+    let (handshake, message) = Handshake::start(Role::Host, &code);
+    host.relay(message);
+    let Some(FromServer::Relay { payload }) = soon(host.next()).await else {
+        panic!("nothing from the technician");
+    };
+    let mut channel = handshake.finish(&payload).unwrap();
+    settled(joining).await.unwrap();
+
+    let answer = program.offer(OFFER);
+    let Some(FromServer::Relay { payload }) = soon(host.next()).await else {
+        panic!("no offer");
+    };
+    let offer = (Kind::Offer, OFFER.as_bytes().to_vec());
+    assert_eq!(channel.open(&payload).unwrap(), offer);
+    host.relay(channel.seal(Kind::Answer, &accepted(false)).unwrap());
+    let sdp = ANSWER.into();
+    let control = false;
+    assert_eq!(settled(answer).await, Ok(Accepted { sdp, control }));
+
+    // The place is free again as soon as the technician leaves.
+    program.ask(Request::Finish);
+    assert!(matches!(
+        soon(host.next()).await,
+        Some(FromServer::Relay { .. })
+    ));
+    assert_eq!(soon(host.next()).await, Some(FromServer::PeerLeft));
+}
+
+#[tokio::test]
+async fn an_answer_that_does_not_open_never_reaches_the_page() {
+    let server = FakeServer::start().await;
+    // Altered on its way, or sealed by somebody who has another code.
+    let (_program, mut wire, mut channel, answer) = server.asked().await;
+    let mut sealed = channel.seal(Kind::Answer, &accepted(true)).unwrap();
+    *sealed.last_mut().unwrap() ^= 1;
+    wire.relay(sealed).await;
+    assert_eq!(settled(answer).await, Err(Problem::WrongCode));
+    wire.left().await;
+
+    let program = server.program();
+    let joining = program.connect(CODE);
+    let (mut wire, mut channel) = server.meet("4821 9035 1168").await;
+    settled(joining).await.unwrap();
+    let answer = program.offer(OFFER);
+    channel.open(&wire.relayed().await).unwrap_err();
+    wire.relay(vec![]).await;
+    assert_eq!(settled(answer).await, Err(Problem::WrongCode));
+    wire.left().await;
+}
+
+#[tokio::test]
+async fn what_an_honest_client_never_sends_ends_everything() {
+    let server = FakeServer::start().await;
+    // Authentic, but not what should come now, or not as it should.
+    for (kind, body) in [
+        (Kind::Offer, OFFER.as_bytes().to_vec()),
+        (Kind::Answer, b"not an answer".to_vec()),
+        (Kind::End, b"not a reason".to_vec()),
+    ] {
+        let (_program, mut wire, mut channel, answer) = server.asked().await;
+        wire.relay(channel.seal(kind, &body).unwrap()).await;
+        assert_eq!(settled(answer).await, Err(Problem::Security), "{kind:?}");
+        wire.left().await;
+    }
+
+    // After a valid one, whatever does not open is an attack too. So is another
+    // answer, which the page never sees.
+    let bad = |mut channel: SecureChannel| {
+        let another = channel.seal(Kind::Answer, &accepted(true)).unwrap();
+        let mut altered = channel.seal(Kind::End, b"").unwrap();
+        altered[0] ^= 1;
+        [another, altered, vec![]]
+    };
+    for which in 0..3 {
+        let (mut program, mut wire, channel) = server.answered().await;
+        program.ask(Request::Connected);
+        assert!(matches!(program.event().await, PageEvent::Key(_)));
+        wire.relay(bad(channel)[which].clone()).await;
+        let reason = Problem::Security;
+        assert_eq!(program.event().await, PageEvent::Ended { reason });
+        assert_eq!(*program.hooks.lock().unwrap(), ["on", "off"]);
+        wire.left().await;
+    }
+}
+
+#[tokio::test]
+async fn the_client_says_why_there_is_no_session() {
+    let server = FakeServer::start().await;
+    for (kind, reason, problem) in [
+        (Kind::Rejected, None, Problem::Rejected),
+        (
+            Kind::End,
+            Some(EndReason::ClientFinished),
+            Problem::ClientFinished,
+        ),
+        (
+            Kind::End,
+            Some(EndReason::ScreenUnavailable),
+            Problem::ScreenUnavailable,
+        ),
+        (
+            Kind::End,
+            Some(EndReason::InputUnavailable),
+            Problem::InputUnavailable,
+        ),
+    ] {
+        let body = reason.map(|reason| encode(&reason)).unwrap_or_default();
+        let (_program, mut wire, mut channel, answer) = server.asked().await;
+        wire.relay(channel.seal(kind, &body).unwrap()).await;
+        assert_eq!(settled(answer).await, Err(problem));
+
+        if kind == Kind::End {
+            let (mut program, mut wire, mut channel) = server.answered().await;
+            wire.relay(channel.seal(kind, &body).unwrap()).await;
+            let ended = PageEvent::Ended { reason: problem };
+            assert_eq!(program.event().await, ended);
+        }
+    }
+
+    let (_program, mut wire, _channel, answer) = server.asked().await;
+    wire.send(&FromServer::PeerLeft).await;
+    assert_eq!(settled(answer).await, Err(Problem::CodeGone));
+
+    // Once there is an answer, that says nothing about the session.
+    let (mut program, mut wire, _channel) = server.answered().await;
+    wire.send(&FromServer::PeerLeft).await;
+    program.no_event().await;
+}
+
+#[tokio::test]
+async fn what_the_server_refuses_has_its_reason() {
+    let server = FakeServer::start().await;
+    for (code, problem) in [
+        (ErrorCode::BadCode, Problem::BadCode),
+        (ErrorCode::Expired, Problem::BadCode),
+        (ErrorCode::Busy, Problem::Busy),
+        (ErrorCode::RateLimited, Problem::RateLimited),
+        (ErrorCode::Unauthorized, Problem::Unauthorized),
+        (ErrorCode::Version, Problem::Version),
+        (ErrorCode::Malformed, Problem::NoService),
+    ] {
+        let program = server.program();
+        let joining = program.connect(CODE);
+        let mut wire = server.accept().await;
+        wire.recv().await;
+        wire.send(&FromServer::Error { code }).await;
+        assert_eq!(settled(joining).await, Err(problem), "{code:?}");
+    }
+
+    let nobody = {
+        let gone = FakeServer::start().await;
+        gone.address()
+    };
+    for (server, key, code, problem) in [
+        (Some(nobody.clone()), Some(KEY), CODE, Problem::NoService),
+        (None, Some(KEY), CODE, Problem::NoService),
+        (Some(nobody.clone()), None, CODE, Problem::Unauthorized),
+        (
+            Some(nobody),
+            Some(KEY),
+            "4821 9035 116",
+            Problem::MalformedCode,
+        ),
+    ] {
+        let program = Program::start(server, key);
+        assert_eq!(settled(program.connect(code)).await, Err(problem));
+    }
+}
+
+#[tokio::test]
+async fn the_page_can_only_ask_for_what_comes_next() {
+    let server = FakeServer::start().await;
+    let refused = Err(Problem::Refused);
+    let program = server.program();
+    assert_eq!(settled(program.offer(OFFER)).await, refused);
+    program.ask(Request::Connected);
+    assert!(program.hooks.lock().unwrap().is_empty());
+
+    let joining = program.connect(CODE);
+    assert_eq!(settled(program.offer(OFFER)).await, refused);
+    let (mut wire, mut channel) = server.meet(CODE).await;
+    settled(joining).await.unwrap();
+    let again = settled(program.connect(CODE)).await;
+    assert_eq!(again, Err(Problem::Refused));
+    for wrong in [String::new(), "x".repeat(MAX_SDP + 1)] {
+        assert_eq!(settled(program.offer(&wrong)).await, refused);
+    }
+
+    let answer = program.offer(OFFER);
+    assert_eq!(settled(program.offer("another")).await, refused);
+    channel.open(&wire.relayed().await).unwrap();
+    wire.relay(channel.seal(Kind::Answer, &accepted(true)).unwrap())
+        .await;
+    settled(answer).await.unwrap();
+    assert_eq!(settled(program.offer("another")).await, refused);
+}
+
+#[tokio::test]
+async fn a_cut_before_the_answer_changes_nothing() {
+    let server = FakeServer::start().await;
+    let (_program, wire, mut channel, answer) = server.asked().await;
+    drop(wire);
+    let mut wire = server.accept().await;
+    let resume_token = "first".into();
+    assert_eq!(wire.recv().await, ToServer::Resume { resume_token });
+    wire.joined("second").await;
+    wire.relay(channel.seal(Kind::Answer, &accepted(true)).unwrap())
+        .await;
+    assert_eq!(settled(answer).await.unwrap().sdp, ANSWER);
+}
+
+#[tokio::test]
+async fn the_technician_can_leave_at_any_moment() {
+    let server = FakeServer::start().await;
+    // The new page that arrives when one is loaded again does the same.
+    for reload in [false, true] {
+        let leave = |program: &mut Program| match reload {
+            true => program.load_page(),
+            false => program.ask(Request::Finish),
+        };
+
+        // While the server answers, which may have already given the place.
+        let mut program = server.program();
+        let joining = program.connect(CODE);
+        let mut wire = server.accept().await;
+        wire.recv().await;
+        leave(&mut program);
+        assert_eq!(settled(joining).await, Err(Problem::Cancelled));
+        wire.joined("first").await;
+        wire.relayed().await;
+        wire.send(&FromServer::PeerLeft).await;
+        wire.left().await;
+
+        // Before the offer, which has to be the first sealed message.
+        let mut program = server.program();
+        let joining = program.connect(CODE);
+        let (mut wire, _channel) = server.meet(CODE).await;
+        settled(joining).await.unwrap();
+        leave(&mut program);
+        wire.left().await;
+
+        // While the person decides.
+        let (mut program, mut wire, mut channel, answer) = server.asked().await;
+        leave(&mut program);
+        assert_eq!(settled(answer).await, Err(Problem::Cancelled));
+        wire.told_and_left(&mut channel).await;
+
+        // With a session.
+        let (mut program, mut wire, mut channel) = server.answered().await;
+        program.ask(Request::Connected);
+        program.event().await;
+        leave(&mut program);
+        wire.told_and_left(&mut channel).await;
+        assert_eq!(*program.hooks.lock().unwrap(), ["on", "off"]);
+
+        // And then everything starts again.
+        let joining = program.connect(CODE);
+        server.meet(CODE).await;
+        settled(joining).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn the_keyboard_is_for_a_session_with_control() {
+    let server = FakeServer::start().await;
+    let (mut program, mut wire, mut channel, answer) = server.asked().await;
+    wire.relay(channel.seal(Kind::Answer, &accepted(false)).unwrap())
+        .await;
+    assert!(!settled(answer).await.unwrap().control);
+    program.ask(Request::Connected);
+    program.no_event().await;
+    assert!(program.hooks.lock().unwrap().is_empty());
+}
+
+/// Tokio's stopped clock jumps ahead when it has nothing to do, also while
+/// bytes travel through a socket. A blocking task prevents it.
+struct Stopped(#[expect(dead_code)] std::sync::mpsc::Sender<()>);
+
+fn stop_clock() -> Stopped {
+    let (hold, held) = std::sync::mpsc::channel::<()>();
+    tokio::task::spawn_blocking(move || held.recv());
+    Stopped(hold)
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_wait_ends() {
+    let _stopped = stop_clock();
+    let server = FakeServer::start().await;
+
+    // Nobody at the other side.
+    let program = server.program();
+    let joining = program.connect(CODE);
+    let mut wire = server.join().await;
+    wire.relayed().await;
+    tokio::time::advance(NEGOTIATION_WITHIN).await;
+    assert_eq!(settled(joining).await, Err(Problem::CodeGone));
+    wire.left().await;
+
+    // A page that makes no offer.
+    let mut program = server.program();
+    let joining = program.connect(CODE);
+    let (mut wire, _channel) = server.meet(CODE).await;
+    settled(joining).await.unwrap();
+    tokio::time::advance(NEGOTIATION_WITHIN).await;
+    let reason = Problem::CodeGone;
+    assert_eq!(program.event().await, PageEvent::Ended { reason });
+    wire.left().await;
+
+    // Once connected, the server is of no use for long.
+    let (mut program, mut wire, _channel) = server.answered().await;
+    program.ask(Request::Connected);
+    program.event().await;
+    tokio::time::advance(KEPT_FOR - Duration::from_secs(1)).await;
+    nothing(wire.0.next()).await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    wire.left().await;
+    program.no_event().await;
+    assert_eq!(*program.hooks.lock().unwrap(), ["on"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_the_window_finishes_the_session_first() {
+    let _stopped = stop_clock();
+    let server = FakeServer::start().await;
+    let program = server.program();
+    program.ask(Request::Close);
+    soon(program.task).await.unwrap();
+
+    // The person at the client's PC hears of it too.
+    let (program, mut wire, mut channel, _answer) = server.asked().await;
+    program.ask(Request::Close);
+    wire.told_and_left(&mut channel).await;
+    drop(wire);
+    soon(program.task).await.unwrap();
+
+    for page_answers in [true, false] {
+        let (mut program, mut wire, mut channel) = server.answered().await;
+        program.ask(Request::Close);
+        assert_eq!(program.event().await, PageEvent::Closing);
+        nothing(&mut program.task).await;
+        match page_answers {
+            true => program.ask(Request::Closed),
+            false => tokio::time::advance(FAREWELL_WITHIN).await,
+        }
+        wire.told_and_left(&mut channel).await;
+        drop(wire);
+        soon(program.task).await.unwrap();
+    }
+}
+
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn the_log_has_no_secret() {
+    let captured = Captured::default();
+    let writer = captured.clone();
+    let lines = tracing_subscriber::fmt::layer()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .with_filter(crate::log_filter(
+            tracing::level_filters::LevelFilter::TRACE,
+        ));
+    // It hears the other tests too, which have the same secrets.
+    tracing::subscriber::set_global_default(tracing_subscriber::registry().with(lines)).unwrap();
+
+    let server = FakeServer::start().await;
+    let (mut program, mut wire, _channel) = server.answered().await;
+    program.ask(Request::Connected);
+    let key = program.event().await;
+    tracing::info!(target: "nx_technician", ?key, "as anybody could do");
+    wire.relay(vec![]).await;
+    program.event().await;
+    let refused = program.connect(CODE);
+    server.accept().await;
+    settled(refused).await.unwrap_err();
+
+    let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        log.contains("connected") && log.contains("Security"),
+        "{log}"
+    );
+    for secret in [
+        "4821",
+        "9035",
+        "1167",
+        KEY,
+        "the offer",
+        "the answer",
+        "relay-password",
+        "first",
+        "51234",
+    ] {
+        // The time of each line has digits too.
+        let said = log
+            .lines()
+            .filter_map(|line| line.split_once("Z "))
+            .any(|(_, said)| said.contains(secret));
+        assert!(!said, "{secret:?} is in the log: {log}");
+    }
+}

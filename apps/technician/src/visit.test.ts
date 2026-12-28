@@ -1,0 +1,179 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Rust } from "./rust";
+import type { Event } from "./state";
+import { ViewerPeer } from "./viewer/peer";
+import { Visit } from "./visit";
+
+/** What a visit needs of the connection. The rest is the real code. */
+class FakePeer {
+  static last: FakePeer;
+  onControl: (data: Uint8Array) => void = () => {};
+  onState: (state: string) => void = () => {};
+  onImageFailed: () => void = () => {};
+  sent: [string, unknown][] = [];
+  createOffer = vi.fn(async () => "the offer");
+  acceptAnswer = vi.fn(async (_sdp: string) => {});
+  stats = vi.fn(async () => ({ rttMs: 1, fps: 30, relayed: false }));
+  close = vi.fn();
+  sayGoodbye = vi.fn(async (data: Uint8Array) => this.send("control", data));
+  constructor(readonly ice: unknown) {
+    FakePeer.last = this;
+  }
+  send(channel: string, data: Uint8Array) {
+    this.sent.push([channel, JSON.parse(new TextDecoder().decode(data))]);
+  }
+}
+vi.mock("./viewer/peer", async (original) => ({
+  ...(await original<object>()),
+  ViewerPeer: vi.fn(function (ice: unknown) {
+    return new FakePeer(ice);
+  }),
+}));
+
+const ice = [{ urls: ["turns:relay"] }];
+let events: Event[];
+let rust: { [K in keyof Rust]: ReturnType<typeof vi.fn> };
+let visit: Visit;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.clearAllMocks();
+  events = [];
+  rust = {
+    watch: vi.fn(),
+    hasKey: vi.fn(),
+    setKey: vi.fn(),
+    connect: vi.fn(async () => ice),
+    sendOffer: vi.fn(async () => ({ sdp: "the answer", control: true })),
+    connected: vi.fn(),
+    finish: vi.fn(),
+    closed: vi.fn(),
+  };
+  visit = new Visit(rust as unknown as Rust, (event) => {
+    events.push(event);
+    if (event.type === "connected") document.body.replaceChildren(visit.screen);
+  });
+});
+afterEach(() => vi.useRealTimers());
+
+const said = () => events.map((event) => event.type);
+const ended = () => events.filter((event) => event.type === "ended");
+const control = (message: object) =>
+  FakePeer.last.onControl(new TextEncoder().encode(JSON.stringify(message)));
+
+async function connected() {
+  await visit.start("4821 9035 1167");
+  FakePeer.last.onState("connected");
+  return FakePeer.last;
+}
+
+it("goes from the code to the image", async () => {
+  const peer = await connected();
+  expect(rust.connect).toHaveBeenCalledExactlyOnceWith("4821 9035 1167");
+  expect(peer.ice).toBe(ice);
+  expect(rust.sendOffer).toHaveBeenCalledExactlyOnceWith("the offer");
+  expect(peer.acceptAnswer).toHaveBeenCalledExactlyOnceWith("the answer");
+  expect(said()).toEqual(["codeSent", "joined", "accepted", "connected"]);
+  expect(rust.connected).toHaveBeenCalledOnce();
+  expect(document.activeElement).toBe(visit.screen);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(events.at(-1)).toEqual({
+    type: "figures",
+    figures: { rttMs: 1, fps: 30, relayed: false },
+  });
+  // None of what is told has the code or an SDP.
+  expect(JSON.stringify(events)).not.toMatch(/4821|answer|offer/);
+});
+
+it("ends with the reason that Rust gives, and makes no connection", async () => {
+  rust.connect.mockRejectedValue("busy");
+  await visit.start("4821 9035 1167");
+  expect(ended()).toEqual([{ type: "ended", reason: "busy" }]);
+  expect(ViewerPeer).not.toHaveBeenCalled();
+});
+
+it("ends if the client's PC does not accept", async () => {
+  rust.sendOffer.mockRejectedValue("rejected");
+  await visit.start("4821 9035 1167");
+  expect(ended()).toEqual([{ type: "ended", reason: "rejected" }]);
+  expect(FakePeer.last.acceptAnswer).not.toHaveBeenCalled();
+  expect(FakePeer.last.close).toHaveBeenCalled();
+});
+
+it("gives up if there is no connection in 30 s", async () => {
+  await visit.start("4821 9035 1167");
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(ended()).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(ended()).toEqual([{ type: "ended", reason: "connectionLost" }]);
+  // Once there is one, it has no such limit.
+  visit = new Visit(rust as unknown as Rust, (event) => events.push(event));
+  await connected();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(ended()).toHaveLength(1);
+});
+
+it("ends once, whoever does it, and then nothing more is heard", async () => {
+  const peer = await connected();
+  control({ type: "end", reason: "clientFinished" });
+  peer.onState("lost");
+  visit.end("security");
+  await visit.finish();
+  expect(ended()).toEqual([{ type: "ended", reason: "clientFinished" }]);
+  expect(peer.close).toHaveBeenCalledOnce();
+  expect(rust.finish).toHaveBeenCalled();
+  const before = events.length;
+  control({ type: "screenProtected", protected: true });
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(events).toHaveLength(before);
+});
+
+it("lets go of everything and says goodbye when the technician finishes", async () => {
+  const peer = await connected();
+  visit.key({ scancode: 30, extended: false, down: true, repeat: false });
+  await Promise.all([visit.finish(), visit.finish()]);
+  expect(peer.sent).toEqual([
+    ["input", { type: "key", scancode: 30, extended: false, down: true }],
+    ["input", { type: "releaseAll" }],
+    ["control", { type: "end", reason: "technicianFinished" }],
+  ]);
+  expect(ended()).toEqual([{ type: "ended", reason: "cancelled" }]);
+});
+
+it("can be left at any moment, and what comes late does nothing", async () => {
+  let give!: (value: unknown) => void;
+  const later = () => new Promise((resolve) => (give = resolve));
+  // While the server answers.
+  rust.connect.mockImplementationOnce(later);
+  let going = visit.start("4821 9035 1167");
+  await visit.finish();
+  expect(ended()).toEqual([{ type: "ended", reason: "cancelled" }]);
+  give(ice);
+  await going;
+  expect(ViewerPeer).not.toHaveBeenCalled();
+
+  // While the person decides.
+  visit = new Visit(rust as unknown as Rust, (event) => events.push(event));
+  rust.sendOffer.mockImplementationOnce(later);
+  going = visit.start("4821 9035 1167");
+  await vi.advanceTimersByTimeAsync(0);
+  await visit.finish();
+  give({ sdp: "the answer", control: true });
+  await going;
+  expect(FakePeer.last.acceptAnswer).not.toHaveBeenCalled();
+  expect(ended()).toHaveLength(2);
+});
+
+it("tells what the client's PC says of its screen", async () => {
+  await connected();
+  events.length = 0;
+  control({ type: "screenProtected", protected: true });
+  control({ type: "inputRefused", refused: true });
+  FakePeer.last.onImageFailed();
+  expect(events).toEqual([
+    { type: "notice", notice: "screenProtected", on: true },
+    { type: "notice", notice: "inputRefused", on: true },
+    { type: "notice", notice: "imageFailed", on: true },
+  ]);
+});

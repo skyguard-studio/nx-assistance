@@ -113,6 +113,17 @@ impl Signal {
         let _ = self.outgoing.try_send(ToServer::Relay { payload });
     }
 
+    /// Leaves the place, and waits until the server has heard of it or 2 s have
+    /// passed. Only for before the process exits: dropping it does the same.
+    pub async fn leave(self) {
+        let Self {
+            outgoing,
+            mut incoming,
+        } = self;
+        drop(outgoing);
+        while incoming.recv().await.is_some() {}
+    }
+
     /// The next message, or `None` if the place was lost for good. None is lost
     /// if the future is dropped.
     pub async fn next(&mut self) -> Option<FromServer> {

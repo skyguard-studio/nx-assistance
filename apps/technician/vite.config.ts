@@ -1,6 +1,11 @@
 import { defineConfig } from "vite";
 
 export default defineConfig({
-  // WebView2 is always recent, and the content policy forbids inline scripts.
-  build: { target: "esnext", modulePreload: { polyfill: false } },
+  build: {
+    // WebView2 is always recent, and the content policy forbids inline scripts
+    // and images.
+    target: "esnext",
+    modulePreload: { polyfill: false },
+    assetsInlineLimit: 0,
+  },
 });

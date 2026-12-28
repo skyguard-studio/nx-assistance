@@ -122,7 +122,7 @@ class Watcher {
 
   /** The first image with that colour, or `null` if there is none in time. */
   async see(code: number, timeoutMs: number): Promise<Shown | null> {
-    let timer = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const shown = await new Promise<Shown | null>((resolve) => {
       this.#wanted = { code, found: resolve };
       timer = setTimeout(() => resolve(null), timeoutMs);

@@ -368,3 +368,38 @@ test("a message larger than the channel allows is not even read", () => {
   expect(decodeCursor(new TextEncoder().encode(long.slice(0, 16 * 1024)))).toEqual(POSITION);
   expect(decodeCursor(new Uint8Array([0xff, 0xfe]))).toBeNull();
 });
+
+test("closing while the browser prepares the offer ends the wait", async () => {
+  const { peer, pc } = open();
+  pc.setLocalDescription = () => new Promise(() => {});
+  const offer = peer.createOffer();
+  peer.close();
+  await expect(offer).rejects.toThrow("closed");
+});
+
+test("says that the image is not shown, unless it was taken away", async () => {
+  for (const [name, said] of [["NotSupportedError", true], ["AbortError", false]] as const) {
+    video.play = vi.fn(async () => Promise.reject(new DOMException("", name)));
+    const { peer } = open();
+    const failed = vi.fn();
+    peer.onImageFailed = failed;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(failed.mock.calls.length > 0, name).toBe(said);
+  }
+});
+
+test("the last message has time to arrive, but not for ever", async () => {
+  for (const arrives of [true, false]) {
+    const { peer, pc } = open();
+    const control = pc.channel("control");
+    control.readyState = "open";
+    const goodbye = peer.sayGoodbye(new Uint8Array([1]), 500);
+    expect(control.sent).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(499);
+    expect(pc.closed).toBe(false);
+    if (arrives) control.dispatchEvent(new Event("close"));
+    else await vi.advanceTimersByTimeAsync(1);
+    await goodbye;
+    expect(pc.closed).toBe(true);
+  }
+});

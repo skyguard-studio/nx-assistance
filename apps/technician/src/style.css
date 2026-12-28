@@ -1,0 +1,346 @@
+/* The colours and the sizes of `apps/client/src/style.css`. */
+:root {
+  /* The brand of NX Computer. */
+  --brand: #9643ab;
+  --on-brand: #ffffff;
+  --text: #141217;
+  --text-soft: #5e5966;
+  --background: #f2f1f5;
+  --surface: #ffffff;
+  --line: rgb(20 18 23 / 0.08);
+  --stop: #b3261e;
+  --warning: #8a5200;
+  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+
+  --brand-dark: color-mix(in srgb, var(--brand), black 18%);
+  --stop-dark: color-mix(in srgb, var(--stop), black 18%);
+  --round: 0.75rem;
+
+  /* Around the image. */
+  --bar: #1d1a21;
+  --on-bar: #f2f1f5;
+  --on-bar-soft: #b9b3c1;
+  --notice: #ffd9a0;
+
+  color-scheme: light;
+  font-family: var(--font);
+  color: var(--text);
+  background: var(--background);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* Everything is in rem, so that a larger text of Windows makes it all grow. */
+body {
+  height: 100vh;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  font-size: 1.125rem;
+  line-height: 1.45;
+}
+
+header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  padding: 0.75rem 1.5rem;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  font-size: 0.9375rem;
+}
+
+header img {
+  height: 2.25rem;
+}
+
+#brand {
+  line-height: 1.2;
+}
+
+#brand strong {
+  display: block;
+  font-size: 1.125rem;
+}
+
+#brand span {
+  color: var(--text-soft);
+}
+
+#test-build {
+  margin-left: auto;
+  color: var(--warning);
+  font-weight: 600;
+}
+
+main {
+  display: grid;
+  overflow: auto;
+}
+
+section {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1.25rem;
+  padding: 2rem;
+  text-align: center;
+}
+
+h1 {
+  max-width: 28em;
+  font-size: 1.625rem;
+  font-weight: 600;
+  line-height: 1.3;
+  text-wrap: balance;
+}
+
+/* The code and the key. */
+.entry {
+  width: 100%;
+  max-width: 40rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+  text-align: left;
+}
+
+label {
+  font-size: 1.625rem;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.hint {
+  max-width: 36em;
+  color: var(--text-soft);
+}
+
+.problem {
+  padding: 0.75rem 1rem;
+  border-left: 0.25rem solid var(--stop);
+  border-radius: 0 var(--round) var(--round) 0;
+  background: var(--surface);
+  font-weight: 600;
+}
+
+.problem:empty {
+  display: none;
+}
+
+input {
+  width: 100%;
+  border: 2px solid var(--line);
+  border-radius: 1.25rem;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+input:focus {
+  border-color: var(--brand);
+  outline: none;
+}
+
+.digits {
+  padding: 0.3em 0.2em;
+  color: var(--brand);
+  /* The 14 characters always fit on its line. */
+  font-size: min(9.5vw, 4.25rem);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+  text-align: center;
+}
+
+.digits::placeholder {
+  color: #cbc6d2;
+}
+
+.key {
+  padding: 0.75rem 1.25rem;
+  font-size: 1.25rem;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+}
+
+button {
+  min-height: 3rem;
+  padding: 0.375rem 1.75rem;
+  border: 2px solid var(--brand);
+  border-radius: var(--round);
+  background: var(--surface);
+  color: var(--brand);
+  font: 600 1.125rem/1.3 var(--font);
+  cursor: pointer;
+}
+
+button:hover {
+  color: var(--brand-dark);
+  border-color: var(--brand-dark);
+}
+
+.primary {
+  background: var(--brand);
+  color: var(--on-brand);
+}
+
+.primary:hover {
+  background: var(--brand-dark);
+  color: var(--on-brand);
+}
+
+.quiet {
+  padding-inline: 0.75rem;
+  border-color: transparent;
+  background: none;
+}
+
+.stop {
+  border-color: var(--stop);
+  background: var(--stop);
+  color: var(--on-brand);
+}
+
+.stop:hover {
+  border-color: var(--stop-dark);
+  background: var(--stop-dark);
+  color: var(--on-brand);
+}
+
+button:disabled {
+  border-color: transparent;
+  background: #dcd9e1;
+  color: var(--text-soft);
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 3px solid var(--text);
+  outline-offset: 3px;
+}
+
+.spinner {
+  width: 3rem;
+  height: 3rem;
+  border: 0.3rem solid color-mix(in srgb, var(--brand), transparent 80%);
+  border-top-color: var(--brand);
+  border-radius: 50%;
+  animation: turn 1s linear infinite;
+}
+
+@keyframes turn {
+  to {
+    rotate: 1turn;
+  }
+}
+
+.waiting .hint {
+  min-height: 1.45em;
+}
+
+/* The session: nothing but the image, the notices and the bar. */
+.in-session {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.in-session header {
+  display: none;
+}
+
+.in-session main {
+  overflow: hidden;
+}
+
+.session {
+  min-height: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto auto;
+}
+
+.screen {
+  min-height: 0;
+  background: black;
+}
+
+.screen video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  outline: none;
+}
+
+.notices p {
+  padding: 0.4rem 1rem;
+  background: var(--notice);
+  font-size: 1rem;
+  font-weight: 600;
+  text-align: center;
+}
+
+.notices p + p {
+  border-top: 1px solid var(--line);
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  gap: 1.25rem;
+  padding: 0.3rem 0.3rem 0.3rem 1rem;
+  background: var(--bar);
+  color: var(--on-bar);
+  font-size: 0.9375rem;
+  white-space: nowrap;
+}
+
+.figure {
+  color: var(--on-bar-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.view-only {
+  padding: 0.1rem 0.75rem;
+  border-radius: 1rem;
+  background: var(--on-bar);
+  color: var(--bar);
+  font-weight: 600;
+}
+
+.bar .test-build {
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--notice);
+  text-overflow: ellipsis;
+}
+
+.bar button {
+  min-height: 2.25rem;
+  padding: 0.2rem 1.25rem;
+  font-size: 1rem;
+}
+
+.bar :focus-visible {
+  outline-color: var(--on-bar);
+  outline-offset: -5px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation-duration: 6s;
+  }
+}

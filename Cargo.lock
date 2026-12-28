@@ -2471,8 +2471,20 @@ dependencies = [
 name = "nx-technician"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
+ "nx-protocol",
+ "nx-server",
+ "nx-shell",
+ "nx-signal",
+ "nx-trust",
+ "serde",
  "tauri",
  "tauri-build",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+ "tracing-subscriber",
+ "windows 0.101.0",
 ]
 
 [[package]]

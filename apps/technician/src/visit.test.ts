@@ -47,6 +47,7 @@ beforeEach(() => {
     connect: vi.fn(async () => ice),
     sendOffer: vi.fn(async () => ({ sdp: "the answer", control: true })),
     connected: vi.fn(),
+    imageFocus: vi.fn(),
     finish: vi.fn(),
     closed: vi.fn(),
   };
@@ -99,6 +100,16 @@ it("ends if the client's PC does not accept", async () => {
   expect(ended()).toEqual([{ type: "ended", reason: "rejected" }]);
   expect(FakePeer.last.acceptAnswer).not.toHaveBeenCalled();
   expect(FakePeer.last.close).toHaveBeenCalled();
+});
+
+it("says when the image has the focus, once there is somebody to hear it", async () => {
+  await connected();
+  expect(rust.imageFocus.mock.calls).toEqual([[true]]);
+  expect(rust.imageFocus.mock.invocationCallOrder[0]).toBeGreaterThan(
+    rust.connected.mock.invocationCallOrder[0]!,
+  );
+  visit.screen.blur();
+  expect(rust.imageFocus).toHaveBeenLastCalledWith(false);
 });
 
 it("gives up if there is no connection in 30 s", async () => {

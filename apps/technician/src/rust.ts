@@ -28,6 +28,9 @@ export const rust = {
   /** What the client's PC answers, already verified. Fails with a `Problem`. */
   sendOffer: (sdp: string) => invoke<{ sdp: string; control: boolean }>("send_offer", { sdp }),
   connected: () => void invoke("connected"),
+  /** Whether what the technician types is for the client's PC: then also what
+   * Windows would take for itself. */
+  imageFocus: (hasIt: boolean) => void invoke("image_focus", { hasIt }),
   /** Leaves the client's PC, whatever was going on. */
   finish: () => void invoke("finish"),
   closed: () => void invoke("closed"),

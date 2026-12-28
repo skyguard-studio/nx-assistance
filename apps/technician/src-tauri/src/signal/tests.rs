@@ -66,6 +66,13 @@ impl Drop for Hooked {
     }
 }
 
+impl Hook for Hooked {
+    fn image_focus(&self, has_it: bool) {
+        let what = if has_it { "focus" } else { "no focus" };
+        self.0.lock().unwrap().push(what);
+    }
+}
+
 impl Surroundings for Pc {
     type Hook = Hooked;
 
@@ -576,6 +583,19 @@ async fn the_technician_can_leave_at_any_moment() {
 #[tokio::test]
 async fn the_keyboard_is_for_a_session_with_control() {
     let server = FakeServer::start().await;
+    let (mut program, _wire, _channel) = server.answered().await;
+    program.ask(Request::ImageFocus(true));
+    program.ask(Request::Connected);
+    program.event().await;
+    for request in [Request::ImageFocus(true), Request::ImageFocus(false)] {
+        program.ask(request);
+    }
+    program.ask(Request::Finish);
+    program.ask(Request::ImageFocus(true));
+    settled(program.offer(OFFER)).await.unwrap_err();
+    let hooks = program.hooks.lock().unwrap().clone();
+    assert_eq!(hooks, ["on", "focus", "no focus", "off"]);
+
     let (mut program, mut wire, mut channel, answer) = server.asked().await;
     wire.relay(channel.seal(Kind::Answer, &accepted(false)).unwrap())
         .await;

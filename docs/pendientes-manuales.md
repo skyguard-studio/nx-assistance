@@ -100,3 +100,32 @@ Las que dicen "con una sesión" necesitan las dos apps (desde la Tarea 12) y dos
 - [ ] **La Lupa y el aviso**
   - **Qué hacer:** con una sesión, con permiso de control y alguien frente a la PC del cliente, ampliar la pantalla con la Lupa (Windows y +) desde la PC del técnico y recorrerla con el mouse.
   - **Resultado esperado:** anotar si se puede dejar el aviso fuera de la vista de la persona mientras el técnico trabaja en otra parte, y durante cuánto tiempo.
+
+## Tarea 12: app del técnico
+
+Necesitan las dos apps y dos PC, con permiso de control salvo donde se dice otra cosa. Hasta ahora las dos apps se probaron juntas en una sola PC, con una imagen de prueba y sin tocar el mouse ni el teclado de verdad.
+
+- [ ] **Una sesión entera entre dos PC**
+  - **Qué hacer:** con el servidor publicado, abrir la app del cliente en una PC y la del técnico en otra. La primera vez, cargar la clave de técnico. Dictar el código, aceptar, trabajar unos minutos en la PC del cliente (abrir programas, escribir, arrastrar ventanas) y pulsar "Finalizar" en la del técnico. Repetir y terminar desde la del cliente. Repetir con las dos PC en la misma red, en redes distintas y con una de ellas conectada al teléfono.
+  - **Resultado esperado:** se ve la pantalla real del cliente y se controla. La barra dice "Directa" o "Por relé", los milisegundos y las imágenes por segundo. Cada lado lee quién terminó. Al volver a abrir la app del técnico no pide la clave.
+- [ ] **Teclas que Windows o el navegador se guardan**
+  - **Qué hacer:** hacer clic en la imagen y pulsar Alt+Tab, la tecla Windows sola, Alt+F4 sobre un Bloc de notas del cliente, F5, Ctrl+W, Alt+Izquierda y Ctrl+rueda. Con un teclado español en las dos PC, escribir `@`, `#`, `\` y `€` con AltGr. Con Bloq Num activado, pulsar Mayús con cada tecla del teclado numérico. Mantener Mayús apretada y girar la rueda.
+  - **Resultado esperado:** todo pasa en la PC del cliente y nada en la del técnico: la ventana de NX Assistance no se cierra, no se recarga y no cambia de tamaño. Los símbolos salen como en el teclado, y después de AltGr no queda Ctrl apretada.
+- [ ] **El teclado vuelve a ser del técnico**
+  - **Qué hacer:** con una sesión, hacer clic en la barra de abajo y pulsar Alt+Tab y la tecla Windows. Volver a la imagen, apretar Ctrl y, sin soltarla, hacer clic con el mouse en otro programa del técnico; soltar Ctrl y escribir allí. Con la imagen activa pulsar Windows+L, volver a entrar y escribir, primero en la imagen y después en otro programa. Lo mismo con Ctrl+Alt+Supr y "Cancelar". Terminar la sesión con una tecla apretada. Mirar también si el teclado responde con la demora de siempre en los otros programas.
+  - **Resultado esperado:** fuera de la imagen el teclado actúa solo en la PC del técnico. Windows+L y Ctrl+Alt+Supr son siempre de la PC del técnico. En ningún caso queda una tecla apretada en ninguna de las dos PC. Después de terminar, el teclado funciona como antes de abrir la app.
+- [ ] **Los avisos de la sesión**
+  - **Qué hacer:** con una sesión, abrir en la PC del cliente algo que pida permiso de administrador, y después hacer clic desde la del técnico en una ventana abierta como administrador.
+  - **Resultado esperado:** debajo de la imagen, sin taparla, se lee "Pantalla protegida: el cliente debe responder en su PC" y después "Esta ventana requiere permisos de administrador". Cada uno se va solo cuando deja de ser cierto.
+- [ ] **Cortes**
+  - **Qué hacer:** desconectar la red del técnico mientras espera que el cliente acepte y volver a conectarla a los 10 segundos. Con una sesión, desconectarla un minuto. Con otra, apagar la PC del cliente con el botón.
+  - **Resultado esperado:** en la espera, el pedido sigue y se puede aceptar. Con la sesión empezada se lee "Se perdió la conexión con la PC del cliente." y el campo para otro código. Anotar cuánto tarda.
+- [ ] **Clave de otro usuario de Windows**
+  - **Qué hacer:** con la clave ya guardada, abrir la app con otro usuario de Windows de la misma PC. Con el primero, pulsar "Cambiar clave" y cargar una inventada; conectar.
+  - **Resultado esperado:** el otro usuario no tiene clave y la app se la pide. Con la inventada se lee "Tu clave de técnico no es válida. Revisala." y se puede cargar otra.
+- [ ] **Dos sesiones a la vez**
+  - **Qué hacer:** abrir la app del técnico dos veces y conectar cada una con un cliente distinto. Escribir en una y en otra. Cerrar una sola.
+  - **Resultado esperado:** cada ventana controla solo su PC, y lo que se escribe llega solo a la que está al frente. La otra sigue. Al cerrar las dos no queda la carpeta `%TEMP%\nx-assistance-technician`.
+- [ ] **Texto grande, contraste alto y ventana chica**
+  - **Qué hacer:** en la PC del técnico, poner el tamaño del texto de Windows en 200 %, activar un tema de contraste y achicar la ventana todo lo que deje. Usar la app solo con el teclado y el Narrador hasta empezar una sesión.
+  - **Resultado esperado:** no se corta nada que haga falta, el código entra en una línea y "Finalizar" está siempre a la vista. El Narrador lee los errores cuando aparecen.

@@ -18,7 +18,6 @@ pub enum PageEvent {
     /// The client's PC, or the server, ended it through the server.
     Ended { reason: Problem },
     /// A key that Windows has not got, as it is for the client's PC.
-    #[cfg_attr(not(test), expect(dead_code, reason = "its hook comes next"))]
     Key(Key),
     /// The person closes the window: the page has to finish the session and say
     /// so with `closed`.
@@ -26,6 +25,7 @@ pub enum PageEvent {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(Debug))]
 pub struct Key {
     pub scancode: u16,
     pub extended: bool,

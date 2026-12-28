@@ -112,6 +112,9 @@ export class Visit {
     this.#input = new ViewerInput(peer, this.screen, { control });
     this.#cursor = new ViewerCursor(this.screen, { control });
     this.#rust.connected();
+    // They are also told when the whole window gains or loses it.
+    this.screen.addEventListener("focus", () => this.#rust.imageFocus(true));
+    this.screen.addEventListener("blur", () => this.#rust.imageFocus(false));
     this.screen.focus();
     this.#figures = setInterval(async () => {
       const figures = await peer.stats().catch(() => null);

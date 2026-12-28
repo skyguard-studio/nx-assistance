@@ -26,13 +26,14 @@ impl Door {
     }
 }
 
+/// Returns the handle of the window.
 pub fn open(
     app: &AppHandle,
     texts: &Texts,
     data: &Path,
     door: &Door,
     crashed: &Crashed,
-) -> tauri::Result<()> {
+) -> tauri::Result<isize> {
     let window = guarded(app, MAIN, "index.html", texts, data)
         .inner_size(1100.0, 720.0)
         .min_inner_size(640.0, 480.0)
@@ -45,9 +46,13 @@ pub fn open(
         if browser_too {
             gone.set();
             to_desk.ask(Request::Close);
+        } else {
+            // Its session went with it. The keyboard must not wait for the page
+            // that takes its place.
+            to_desk.ask(Request::Finish);
         }
-        // Otherwise the page is loaded again, and says so.
-    })
+    })?;
+    Ok(window.hwnd()?.0 as isize)
 }
 
 pub fn on_window_event(window: &tauri::Window, event: &WindowEvent) {

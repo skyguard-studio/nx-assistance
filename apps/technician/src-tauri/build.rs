@@ -6,6 +6,7 @@ const COMMANDS: &[&str] = &[
     "connect",
     "send_offer",
     "connected",
+    "image_focus",
     "finish",
     "closed",
 ];

@@ -62,6 +62,8 @@ pub enum Request {
     Offer { sdp: String, reply: Reply<Accepted> },
     /// The page has a direct connection to the client's PC.
     Connected,
+    /// Whether what the technician types is for the image.
+    ImageFocus(bool),
     /// The technician leaves, at any moment.
     Finish,
     /// The person closes the window, or Windows does.
@@ -72,12 +74,17 @@ pub enum Request {
 
 /// The rest of the program, as seen from here.
 pub trait Surroundings: Send {
-    /// While one is alive, the keyboard goes to the client's PC.
-    type Hook: Send;
+    type Hook: Hook;
 
     /// The technician's key, if there is one. It is not kept.
     fn key(&self) -> Option<String>;
     fn hook(&self, page: Page) -> Self::Hook;
+}
+
+/// While one is alive, the keyboard may be for the client's PC.
+pub trait Hook: Send {
+    /// It is, as long as the image has the focus.
+    fn image_focus(&self, has_it: bool);
 }
 
 /// Works until the program can exit. Without a server nobody can connect.
@@ -216,6 +223,14 @@ impl<S: Surroundings> Desk<S> {
             },
             Request::Offer { sdp, reply } => self.offer(&sdp, reply),
             Request::Connected => self.connected(),
+            Request::ImageFocus(has_it) => {
+                if let Stage::Answered {
+                    hook: Some(hook), ..
+                } = &self.stage
+                {
+                    hook.image_focus(has_it);
+                }
+            }
             Request::Finish => self.leave(),
             Request::Close | Request::Closed => {}
         }

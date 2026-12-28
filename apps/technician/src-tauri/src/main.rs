@@ -5,6 +5,7 @@
 mod commands;
 mod front;
 mod key;
+mod keyboard;
 mod page;
 mod signal;
 
@@ -22,6 +23,7 @@ use tracing_subscriber::filter::Targets;
 
 use crate::front::Door;
 use crate::key::KeyFile;
+use crate::keyboard::Hook;
 use crate::page::Page;
 use crate::signal::{EXIT_WITHIN, Request, Surroundings};
 
@@ -67,6 +69,7 @@ fn show(texts: &Texts, data: &DataFolder, crashed: &Crashed) -> tauri::Result<()
             commands::connect,
             commands::send_offer,
             commands::connected,
+            commands::image_focus,
             commands::finish,
             commands::closed,
         ])
@@ -74,7 +77,7 @@ fn show(texts: &Texts, data: &DataFolder, crashed: &Crashed) -> tauri::Result<()
         .build(tauri::generate_context!())?;
     let key = KeyFile::in_folder(key_folder(app.handle()));
     app.manage(key.clone());
-    front::open(app.handle(), texts, data.path(), &door, crashed)?;
+    let window = front::open(app.handle(), texts, data.path(), &door, crashed)?;
 
     let (closed_tx, mut closed) = watch::channel(false);
     let closing = Closing {
@@ -84,7 +87,7 @@ fn show(texts: &Texts, data: &DataFolder, crashed: &Crashed) -> tauri::Result<()
     async_runtime::spawn(async move {
         let _closing = closing;
         let server = nx_shell::server_address().map(Server::new);
-        signal::run(server, Desktop { key }, to_attend).await;
+        signal::run(server, Desktop { key, window }, to_attend).await;
     });
 
     app.run_return(move |_, event| match event {
@@ -121,16 +124,19 @@ fn key_folder(app: &AppHandle) -> Option<PathBuf> {
 /// What `signal` needs of the PC.
 struct Desktop {
     key: KeyFile,
+    window: isize,
 }
 
 impl Surroundings for Desktop {
-    type Hook = ();
+    type Hook = Hook;
 
     fn key(&self) -> Option<String> {
         self.key.load()
     }
 
-    fn hook(&self, _page: Page) -> Self::Hook {}
+    fn hook(&self, page: Page) -> Hook {
+        Hook::start(self.window, page)
+    }
 }
 
 /// Closes the program when there is nothing left to finish, also if that is

@@ -14,7 +14,7 @@ use nx_protocol::{
 use nx_signal::Signal;
 use nx_transport::{Channel, Ending, HostEvent, HostPeer, TransportError};
 use nx_trust::{Kind, SecureChannel};
-use tokio::task::yield_now;
+use tokio::task::{JoinSet, yield_now};
 use tokio::time::{Instant, sleep_until, timeout};
 use tracing::{info, warn};
 
@@ -71,6 +71,7 @@ pub(crate) async fn run(
         net,
         source,
         software_only: Arc::default(),
+        given_up: JoinSet::new(),
     };
     let reason = session.run(hands, offer).await;
     hands.released().await;
@@ -89,6 +90,8 @@ pub(crate) struct Session<'a> {
     source: Arc<dyn VideoSource>,
     /// The encoder of the graphics card has failed.
     software_only: Arc<AtomicBool>,
+    /// Attempts to come back that are closing, as nobody waits for them.
+    pub given_up: JoinSet<()>,
 }
 
 /// How a connection ends.
@@ -108,6 +111,16 @@ pub(crate) struct Cut {
 
 impl Session<'_> {
     async fn run(mut self, hands: &mut Hands, offer: Offer) -> EndReason {
+        let reason = self.connections(hands, offer).await;
+        let closed = async { while self.given_up.join_next().await.is_some() {} };
+        if timeout(CLOSE_WITHIN, closed).await.is_err() {
+            warn!("an attempt to come back has not closed");
+        }
+        reason
+    }
+
+    /// One after another, until the session is over.
+    async fn connections(&mut self, hands: &mut Hands, offer: Offer) -> EndReason {
         let (grip, peer) = match self.prepare(hands, offer).await {
             Ok(ready) => ready,
             Err(reason) => return self.leave(reason),
@@ -346,6 +359,10 @@ impl Connection<'_> {
         // First of all, as the rest takes time.
         drop(self.grip.take());
         self.video.stop();
+        if let (Stop::Lost(_), Some(signal)) = (&stop, &self.detour.signal) {
+            // Whatever cut the connection may have cut this one too.
+            signal.check();
+        }
         let over = match stop {
             // Without the server there is no way back.
             Stop::Lost(_) if self.detour.signal.is_none() => Over::Ended(EndReason::ConnectionLost),
@@ -441,8 +458,9 @@ impl Connection<'_> {
             News::Detour(message) => match self.detour.hear(message)? {
                 None => Ok(()),
                 Some(offer) if self.connected => Err(Stop::Lost(Some(offer))),
-                // There is nothing to come back to yet.
-                Some(_) => Err(EndReason::Security.into()),
+                // The technician connected and lost it before this side did. There
+                // is nothing to come back to yet.
+                Some(_) => Err(EndReason::ConnectionLost.into()),
             },
             News::Screen(Some(message)) => {
                 let way = |message: &_| self.peer.send(Channel::Control, encode(message));

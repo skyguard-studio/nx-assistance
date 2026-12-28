@@ -586,6 +586,11 @@ impl<'a> Connection<'a> {
     /// One turn: sends all that is due, and then makes a single change to
     /// `rtc`, as it requires.
     async fn step(&mut self) -> Result<(), Finished> {
+        // Before sending anything: after a long silence, as with the PC suspended,
+        // what was waiting to go out must not.
+        if Instant::now() >= self.give_up_at() {
+            return Err(LOST);
+        }
         let rtc_deadline = self.drain()?;
         let now = Instant::now();
         // If `rtc` has something due it is still working on the last change.
@@ -595,14 +600,10 @@ impl<'a> Connection<'a> {
         if self.video.take_keyframe_request(now) {
             self.emit(HostEvent::KeyframeRequested)?;
         }
-        let give_up_at = self.give_up_at();
-        if now >= give_up_at {
-            return Err(LOST);
-        }
         let deadline = self
             .video
             .deadlines(now)
-            .chain([give_up_at])
+            .chain([self.give_up_at()])
             .fold(rtc_deadline, Instant::min);
 
         tokio::select! {
@@ -610,7 +611,12 @@ impl<'a> Connection<'a> {
             arrival = self.sockets.receive() => self.receive(arrival.ok_or(LOST)?),
             () = self.shared.wake.notified() => Ok(()),
             () = wait_until(deadline) => {
-                Ok(self.rtc.handle_input(Input::Timeout(Instant::now()))?)
+                let now = Instant::now();
+                // Told what time it is, `rtc` would let out what it still has.
+                if now >= self.give_up_at() {
+                    return Err(LOST);
+                }
+                Ok(self.rtc.handle_input(Input::Timeout(now))?)
             }
         }
     }

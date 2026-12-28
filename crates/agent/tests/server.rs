@@ -157,6 +157,26 @@ async fn repeated_or_unexpected_messages_after_the_offer_end_with_security() {
     }
 }
 
+/// The technician connected and then lost it, before this side had connected. It
+/// is a cut, and not an attack.
+#[tokio::test(start_paused = true)]
+async fn an_offer_before_ever_connecting_ends_as_a_cut() {
+    let _frozen = freeze();
+    let server = FakeServer::start().await;
+    let (mut agent, mut wire, code) = waiting(&server).await;
+    let mut channel = wire.shake(&code).await;
+    let media = Media::new().await;
+    let offer = channel.seal(Kind::Offer, media.offer.as_bytes()).unwrap();
+    wire.relay_to_agent(&offer).await;
+    let request = agent.request().await;
+    agent.accept(request, true).await;
+    channel.open(&wire.relayed_by_agent().await).unwrap();
+    let again = channel.seal(Kind::Offer, media.offer.as_bytes()).unwrap();
+    wire.relay_to_agent(&again).await;
+    assert_eq!(agent.ended().await, EndReason::ConnectionLost);
+    wire.left_by_agent().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_technician_may_change_its_mind() {
     let _frozen = freeze();

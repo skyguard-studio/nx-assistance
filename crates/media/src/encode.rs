@@ -109,12 +109,11 @@ impl Encoder {
             return Err(MediaError::InvalidEncoderConfig);
         }
         let runtime = Runtime::start()?;
-        let (mft, input) = match prefer {
-            EncoderKind::Hardware => {
-                open_hardware(gpu, &cfg).or_else(|_| open_software(gpu, &cfg))?
-            }
-            EncoderKind::Software => open_software(gpu, &cfg)?,
+        let opened = match prefer {
+            EncoderKind::Hardware => open_hardware(gpu, &cfg).or_else(|_| open_software(gpu, &cfg)),
+            EncoderKind::Software => open_software(gpu, &cfg),
         };
+        let (mft, input) = opened.map_err(|e| gpu.blame(e))?;
         Ok(Self {
             mft,
             input,
@@ -170,14 +169,7 @@ impl Encoder {
                 coded.frame
             })
         });
-        let result = result.map_err(|e| {
-            // A lost device shows up in many ways, a stalled encoder included.
-            // SAFETY: no pointers involved.
-            match unsafe { self.device.device.GetDeviceRemovedReason() } {
-                Ok(()) => e,
-                Err(_) => MediaError::DeviceLost,
-            }
-        });
+        let result = result.map_err(|e| self.device.blame(e));
         if let (Input::System(system), Ok(Some(encoded))) = (&mut self.input, &result) {
             let sent = (system.qp, encoded.annex_b.len());
             let (now, bps) = (encoded.captured_at, self.cfg.bitrate_bps);
@@ -203,7 +195,8 @@ impl Encoder {
         }
         self.cfg.bitrate_bps = bps;
         if self.kind() == EncoderKind::Hardware {
-            self.mft.set(&CODECAPI_AVEncCommonMeanBitRate, bps)?;
+            let set = self.mft.set(&CODECAPI_AVEncCommonMeanBitRate, bps);
+            set.map_err(|e| self.device.blame(e))?;
         }
         Ok(())
     }

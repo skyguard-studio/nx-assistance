@@ -222,6 +222,12 @@ impl Wire {
         never("a message arrived, or the connection closed", other).await;
     }
 
+    /// The other end asks whether this one is still there.
+    pub async fn asked(&mut self) {
+        let message = within(self.0.next()).await;
+        assert!(matches!(message, Some(Ok(Message::Ping(_)))), "{message:?}");
+    }
+
     pub async fn closed(&mut self) {
         while within(self.0.next()).await.is_some_and(|m| m.is_ok()) {}
     }
@@ -1047,7 +1053,16 @@ pub async fn session_and_offer(
     ice: Vec<IceServer>,
     net: TestNet,
 ) -> ((Agent, Wire, SecureChannel, Media), Vec<u8>) {
-    let mut agent = Agent::with(server.address(), Scene::Works, net);
+    let agent = Agent::with(server.address(), Scene::Works, net);
+    session_of(agent, server, ice).await
+}
+
+/// The same with an agent of that server.
+pub async fn session_of(
+    mut agent: Agent,
+    server: &FakeServer,
+    ice: Vec<IceServer>,
+) -> ((Agent, Wire, SecureChannel, Media), Vec<u8>) {
     agent.ask(AgentCommand::NewCode).await;
     let mut wire = server.register("4821").await;
     let code = agent.code_shown().await;

@@ -84,6 +84,16 @@ impl Gpu {
         Ok(output)
     }
 
+    /// What went wrong while using it. A lost device shows up in many ways, an
+    /// encoder that says nothing included.
+    pub(crate) fn blame(&self, error: MediaError) -> MediaError {
+        // SAFETY: no pointers involved.
+        match unsafe { self.device.GetDeviceRemovedReason() } {
+            Ok(()) => error,
+            Err(_) => MediaError::DeviceLost,
+        }
+    }
+
     pub(crate) fn texture(
         &self,
         width: u32,

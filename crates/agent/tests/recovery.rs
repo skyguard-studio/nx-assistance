@@ -2,6 +2,9 @@
 //! only within 30 s, and only with what the person had already allowed.
 
 mod common;
+#[allow(dead_code)]
+#[path = "../../transport/tests/common/relay_server.rs"]
+mod relay_server;
 
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -10,6 +13,7 @@ use common::*;
 use nx_agent::*;
 use nx_media::MediaError;
 use nx_protocol::*;
+use nx_transport::TestNet;
 use nx_trust::Kind;
 use webrtc::Seen;
 
@@ -269,6 +273,47 @@ async fn a_line_that_died_with_the_connection_comes_back_too() {
     let (_, answer) = channel.open(&wire.relayed_by_agent().await).unwrap();
     media.connect(&decode_signal::<Answer>(&answer).unwrap().sdp);
     assert!(matches!(agent.event().await, AgentEvent::Started { .. }));
+}
+
+/// Closing the old connection may take a while, and the 30 s are running.
+#[tokio::test(start_paused = true)]
+async fn the_line_is_checked_as_soon_as_there_is_a_cut() {
+    let _frozen = freeze();
+    let server = FakeServer::start().await;
+    let agent = Agent::with(server.address(), Scene::Hangs, LOOPBACK);
+    let (session, _) = session_of(agent, &server, vec![]).await;
+    let (mut agent, mut wire, _channel, media) = session;
+    drop(media);
+    wire.asked().await;
+    // The screen has not stopped yet, so the person has not heard of the cut.
+    agent.silent().await;
+    advance(1).await;
+    assert_eq!(agent.event().await, AgentEvent::Reconnecting);
+}
+
+/// Neither the one that another offer replaced nor the last one.
+#[tokio::test]
+async fn no_attempt_to_come_back_outlives_the_session() {
+    set_alarm();
+    let relay = relay_server::Relay::start().await;
+    let server = FakeServer::start().await;
+    let net = TestNet {
+        relay_only: true,
+        ..LOOPBACK
+    };
+    let session = session_through(&server, vec![relay.ice()], net).await;
+    let (mut agent, mut wire, mut channel, _media) = session;
+    for _ in 0..2 {
+        let media = Media::new().await;
+        let offer = channel.seal(Kind::Offer, media.offer.as_bytes()).unwrap();
+        wire.relay_to_agent(&offer).await;
+        channel.open(&wire.relayed_by_agent().await).unwrap();
+    }
+    assert!(relay.allocations().await > 0);
+    assert_eq!(agent.event().await, AgentEvent::Reconnecting);
+    agent.ask(AgentCommand::Finish).await;
+    assert_eq!(agent.ended().await, EndReason::ClientFinished);
+    assert_eq!(relay.allocations().await, 0, "a relay was not released");
 }
 
 /// Twice is not a limit.

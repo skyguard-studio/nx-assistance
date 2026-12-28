@@ -800,6 +800,42 @@ async fn what_arrives_during_a_long_silence_does_not_hide_it() {
     }
 }
 
+/// The same, but nothing of the technician is there on waking: what waited to be
+/// sent must not go out before looking at the time.
+#[tokio::test]
+async fn an_image_that_waited_for_too_long_does_not_go_out() {
+    let _turn = turn().await;
+    let (mut host, mut technician) = connect(LOOPBACK).await;
+    technician.wait_open(3).await;
+    let address = technician.same_address.try_clone().unwrap();
+    let mut buffer = [0; 2048];
+
+    // One that takes a while to leave, and another that waits for it.
+    host.send_video(frame(0, true, 200_000));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    host.send_video(frame(1, false, 5_000));
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let start = Instant::now();
+    let frozen = Frozen::new();
+    // It vanishes, and from now on its packets come here.
+    drop(technician);
+    // A little more than the longest silence.
+    tokio::time::sleep(Duration::from_millis(5_500).saturating_sub(start.elapsed())).await;
+    while address.recv(&mut buffer).is_ok() {}
+    drop(frozen);
+
+    while next_event(&mut host).await != HostEvent::Disconnected(Ending::Lost) {}
+    host.close().await;
+    // RTP, and not the RTCP that shares its first byte.
+    let is_image = |packet: &[u8]| packet[0] >> 6 == 2 && !(192..224).contains(&packet[1]);
+    let mut images = 0;
+    while let Ok(length) = address.recv(&mut buffer) {
+        images += usize::from(is_image(&buffer[..length]));
+    }
+    assert_eq!(images, 0, "packets of an image after the silence");
+}
+
 #[tokio::test]
 async fn unusable_offers_are_refused() {
     let _turn = turn().await;

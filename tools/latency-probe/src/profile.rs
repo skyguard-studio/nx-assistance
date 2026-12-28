@@ -96,6 +96,7 @@ impl Profile {
             loopback_only: true,
             relay_only: false,
             relay_ca: None,
+            cut: None,
         }
     }
 

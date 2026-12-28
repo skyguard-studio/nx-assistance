@@ -118,8 +118,8 @@ Necesitan las dos apps y dos PC, con permiso de control salvo donde se dice otra
   - **Qué hacer:** con una sesión, abrir en la PC del cliente algo que pida permiso de administrador, y después hacer clic desde la del técnico en una ventana abierta como administrador.
   - **Resultado esperado:** debajo de la imagen, sin taparla, se lee "Pantalla protegida: el cliente debe responder en su PC" y después "Esta ventana requiere permisos de administrador". Cada uno se va solo cuando deja de ser cierto.
 - [ ] **Cortes**
-  - **Qué hacer:** desconectar la red del técnico mientras espera que el cliente acepte y volver a conectarla a los 10 segundos. Con una sesión, desconectarla un minuto. Con otra, apagar la PC del cliente con el botón.
-  - **Resultado esperado:** en la espera, el pedido sigue y se puede aceptar. Con la sesión empezada se lee "Se perdió la conexión con la PC del cliente." y el campo para otro código. Anotar cuánto tarda.
+  - **Qué hacer:** desconectar la red del técnico mientras espera que el cliente acepte y volver a conectarla a los 10 segundos.
+  - **Resultado esperado:** el pedido sigue y se puede aceptar. Los cortes con la sesión empezada están en la Tarea 13.
 - [ ] **Clave de otro usuario de Windows**
   - **Qué hacer:** con la clave ya guardada, abrir la app con otro usuario de Windows de la misma PC. Con el primero, pulsar "Cambiar clave" y cargar una inventada; conectar.
   - **Resultado esperado:** el otro usuario no tiene clave y la app se la pide. Con la inventada se lee "Tu clave de técnico no es válida. Revisala." y se puede cargar otra.
@@ -129,3 +129,23 @@ Necesitan las dos apps y dos PC, con permiso de control salvo donde se dice otra
 - [ ] **Texto grande, contraste alto y ventana chica**
   - **Qué hacer:** en la PC del técnico, poner el tamaño del texto de Windows en 200 %, activar un tema de contraste y achicar la ventana todo lo que deje. Usar la app solo con el teclado y el Narrador hasta empezar una sesión.
   - **Resultado esperado:** no se corta nada que haga falta, el código entra en una línea y "Finalizar" está siempre a la vista. El Narrador lee los errores cuando aparecen.
+
+## Tarea 13: volver después de un corte
+
+Necesitan las dos apps y dos PC, con permiso de control. Hasta ahora los cortes se hicieron en una sola PC, con una red simulada.
+
+- [ ] **Suspender la PC del cliente**
+  - **Qué hacer:** con una sesión, suspender la PC del cliente y reanudarla a los 10 segundos. Repetir reanudándola a los 60.
+  - **Resultado esperado:** a los 10 segundos la sesión vuelve sola, sin que la persona acepte otra vez. A los 60, la del técnico ya terminó con "Se perdió la conexión con la PC del cliente." y la del cliente termina apenas se reanuda, con "Se perdió la conexión con el técnico. Revisá tu internet y pedí un código nuevo.", sin volver a mostrar la pantalla en ningún momento.
+- [ ] **Suspender la PC del técnico**
+  - **Qué hacer:** lo mismo con la PC del técnico, con una tecla apretada en la imagen al suspenderla.
+  - **Resultado esperado:** igual que antes, cambiando los lados. En la PC del cliente no queda ninguna tecla apretada.
+- [ ] **Cortar la red de verdad**
+  - **Qué hacer:** con una sesión, desconectar la red del cliente 10 segundos y volver a conectarla; repetir con la del técnico. Repetir con un minuto. Pasar la PC del cliente del cable al wifi, o al teléfono, sin terminar la sesión.
+  - **Resultado esperado:** en unos segundos el técnico lee "Se cortó la conexión. Reintentando…" en el lugar de la imagen, y el cliente "Se cortó la conexión con (nombre). Reintentando…", con el aviso siempre a la vista. Con 10 segundos, y al cambiar de red, vuelve sola y lo que se escribe sigue llegando al mismo programa. Con un minuto terminan los dos. Anotar cuánto tarda en volver.
+- [ ] **Terminar durante un corte**
+  - **Qué hacer:** desconectar la red del técnico y, mientras se lee "Reintentando…", pulsar "Finalizar" en el aviso del cliente. Volver a conectarla. Repetir al revés, y cerrando la ventana del técnico.
+  - **Resultado esperado:** el que lo pulsa termina en el momento. El otro lee quién terminó si su red vuelve antes de los 30 segundos, o que se perdió la conexión. Nunca vuelve la imagen.
+- [ ] **Falla de la placa de video**
+  - **Qué hacer:** con una sesión, reiniciar el controlador de video de la PC del cliente (Windows+Ctrl+Mayús+B, desde esa PC). Si se puede, actualizar el controlador durante otra sesión.
+  - **Resultado esperado:** la imagen se detiene uno o pocos segundos y sigue, sin que termine la sesión.

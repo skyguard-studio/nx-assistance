@@ -24,6 +24,7 @@ const DIRECT: TestNet = TestNet {
     loopback_only: true,
     relay_only: false,
     relay_ca: None,
+    cut: None,
 };
 const RELAY_ONLY: TestNet = TestNet {
     relay_only: true,

@@ -4,6 +4,7 @@
 use std::future::pending;
 use std::pin::{Pin, pin};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use futures_util::FutureExt;
@@ -69,6 +70,7 @@ pub(crate) async fn run(
         ice,
         net,
         source,
+        software_only: Arc::default(),
     };
     let reason = session.run(hands, offer).await;
     hands.released().await;
@@ -85,6 +87,8 @@ pub(crate) struct Session<'a> {
     ice: Vec<IceServer>,
     net: Net,
     source: Arc<dyn VideoSource>,
+    /// The encoder of the graphics card has failed.
+    software_only: Arc<AtomicBool>,
 }
 
 /// How a connection ends.
@@ -181,7 +185,11 @@ impl Session<'_> {
         Connection {
             app: self.app,
             grip,
-            video: Video::start(self.source.clone(), peer.video_sender()),
+            video: Video::start_again(
+                self.source.clone(),
+                peer.video_sender(),
+                self.software_only.clone(),
+            ),
             video_works: true,
             no_room_until: None,
             peer,

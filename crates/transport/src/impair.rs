@@ -1,6 +1,7 @@
 //! A simulated bad network. It exists only with the feature `test-net`.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// The simulated link drops what would wait longer than this in its queue. It
@@ -25,6 +26,8 @@ pub struct TestNet {
     pub relay_only: bool,
     /// A certificate authority, in DER, to trust for the relay as well.
     pub relay_ca: Option<&'static [u8]>,
+    /// While it is set nothing arrives, as with the cable out.
+    pub cut: Option<&'static AtomicBool>,
 }
 
 /// One direction of the simulated network.
@@ -49,6 +52,9 @@ impl<T> Link<T> {
     }
 
     pub(crate) fn push(&mut self, now: Instant, bytes: usize, packet: T) {
+        if self.net.cut.is_some_and(|cut| cut.load(Ordering::Relaxed)) {
+            return;
+        }
         let mut sent_at = now;
         if let Some(rate) = self.net.rate_bps {
             let starts_at = self.free_at.map_or(now, |t| t.max(now));

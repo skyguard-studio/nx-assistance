@@ -34,6 +34,7 @@ pub struct VideoLink {
     sender: VideoSender,
     requests: Arc<Requests>,
     board: Arc<Board>,
+    software_only: Arc<AtomicBool>,
 }
 
 /// What the session asks of the source.
@@ -71,7 +72,13 @@ impl VideoLink {
         }
     }
 
-    fn is_stopped(&self) -> bool {
+    /// Whether the encoder of the graphics card has failed in this session, also
+    /// before a cut.
+    pub(crate) fn software_only(&self) -> &AtomicBool {
+        &self.software_only
+    }
+
+    pub(crate) fn is_stopped(&self) -> bool {
         self.requests.stopped.load(Ordering::Acquire)
     }
 
@@ -132,12 +139,22 @@ pub struct Video {
 
 impl Video {
     pub fn start(source: Arc<dyn VideoSource>, sender: VideoSender) -> Self {
+        Self::start_again(source, sender, Arc::default())
+    }
+
+    /// With what the session already knows of the encoder.
+    pub(crate) fn start_again(
+        source: Arc<dyn VideoSource>,
+        sender: VideoSender,
+        software_only: Arc<AtomicBool>,
+    ) -> Self {
         let requests = Arc::new(Requests::default());
         let board = Arc::new(Board::default());
         let link = VideoLink {
             sender,
             requests: requests.clone(),
             board: board.clone(),
+            software_only,
         };
         let started = thread::Builder::new()
             .name("nx-video".into())

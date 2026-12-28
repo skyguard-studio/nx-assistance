@@ -204,6 +204,8 @@ fn watch_sizes(
         converter: Converter::new(gpu).unwrap(),
         size: SIZE,
         encoder: None,
+        prefer: screen.prefer,
+        hardware_failed: false,
         gpu,
         screen: &screen,
     };

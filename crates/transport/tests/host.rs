@@ -21,6 +21,7 @@ const LOOPBACK: TestNet = TestNet {
     loopback_only: true,
     relay_only: false,
     relay_ca: None,
+    cut: None,
 };
 const PATIENCE: Duration = Duration::from_secs(5);
 const FRAME_TIME: Duration = Duration::from_micros(16_667);

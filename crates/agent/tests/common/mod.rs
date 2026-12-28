@@ -48,6 +48,7 @@ pub const LOOPBACK: TestNet = TestNet {
     loopback_only: true,
     relay_only: false,
     relay_ca: None,
+    cut: None,
 };
 
 /// Real seconds that a whole test may last.

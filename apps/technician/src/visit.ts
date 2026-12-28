@@ -79,12 +79,13 @@ export class Visit {
   end(reason: Problem): void {
     if (this.#isOver) return;
     this.#isOver = true;
+    // Before anything that may fail: it also gives the keyboard back.
+    this.#rust.finish();
     clearTimeout(this.#patience);
     clearInterval(this.#figures);
     this.#input?.stop();
     this.#cursor?.stop();
     this.#peer?.close();
-    this.#rust.finish();
     this.#tell({ type: "ended", reason });
   }
 

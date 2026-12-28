@@ -117,11 +117,12 @@ describe("the key", () => {
   });
 });
 
-it("the technician can leave while waiting", () => {
+it("the technician can leave while waiting, but not with a key on its way", () => {
   for (const phase of ["joining", "consent", "connecting"] as const) {
     show({ view: "waiting", phase });
     expect(place.textContent).toContain(es.waiting[phase]);
   }
+  expect(document.activeElement).toBe(place.querySelector("h1"));
   button("Cancelar")!.click();
   expect(actions.finish).toHaveBeenCalled();
 });

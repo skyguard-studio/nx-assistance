@@ -140,6 +140,15 @@ it("ends once, whoever does it, and then nothing more is heard", async () => {
   expect(events).toHaveLength(before);
 });
 
+it("leaves the client's PC whatever fails on the way", async () => {
+  const peer = await connected();
+  peer.close.mockImplementation(() => {
+    throw new Error("of the browser");
+  });
+  expect(() => visit.end("connectionLost")).toThrow();
+  expect(rust.finish).toHaveBeenCalledOnce();
+});
+
 it("lets go of everything and says goodbye when the technician finishes", async () => {
   const peer = await connected();
   visit.key({ scancode: 30, extended: false, down: true, repeat: false });

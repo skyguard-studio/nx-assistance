@@ -539,7 +539,8 @@ async fn the_technician_can_leave_at_any_moment() {
             false => program.ask(Request::Finish),
         };
 
-        // While the server answers, which may have already given the place.
+        // While the server answers, which may have already given the place. It is
+        // free again as soon as it can be.
         let mut program = server.program();
         let joining = program.connect(CODE);
         let mut wire = server.accept().await;
@@ -547,8 +548,15 @@ async fn the_technician_can_leave_at_any_moment() {
         leave(&mut program);
         assert_eq!(settled(joining).await, Err(Problem::Cancelled));
         wire.joined("first").await;
+        wire.left().await;
+
+        // While the client's PC answers.
+        let mut program = server.program();
+        let joining = program.connect(CODE);
+        let mut wire = server.join().await;
         wire.relayed().await;
-        wire.send(&FromServer::PeerLeft).await;
+        leave(&mut program);
+        assert_eq!(settled(joining).await, Err(Problem::Cancelled));
         wire.left().await;
 
         // Before the offer, which has to be the first sealed message.

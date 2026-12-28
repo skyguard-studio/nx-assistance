@@ -124,7 +124,12 @@ label {
   color: var(--text-soft);
 }
 
+/* It always has its two lines: what is under it must not move when there is
+   something to say, or somebody clicks on something else. */
 .problem {
+  min-height: calc(2lh + 1.5rem);
+  display: grid;
+  align-content: center;
   padding: 0.75rem 1rem;
   border-left: 0.25rem solid var(--stop);
   border-radius: 0 var(--round) var(--round) 0;
@@ -133,7 +138,7 @@ label {
 }
 
 .problem:empty {
-  display: none;
+  visibility: hidden;
 }
 
 input {
@@ -232,6 +237,11 @@ button:disabled {
 :focus-visible {
   outline: 3px solid var(--text);
   outline-offset: 3px;
+}
+
+/* It has the focus only so that no button does. */
+h1:focus {
+  outline: none;
 }
 
 .spinner {

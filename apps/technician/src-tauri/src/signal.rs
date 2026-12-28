@@ -147,6 +147,8 @@ enum Stage<H> {
     Joining {
         work: Joining,
         reply: Reply<Vec<IceServer>>,
+        /// Dropping it cancels the work.
+        wanted: oneshot::Sender<()>,
     },
     /// Waiting for the offer of the page.
     Ready {
@@ -216,7 +218,13 @@ impl<S: Surroundings> Desk<S> {
                 self.page = Some(page);
             }
             Request::Connect { code, reply } => match self.connect(&code) {
-                Ok(work) => self.stage = Stage::Joining { work, reply },
+                Ok((work, wanted)) => {
+                    self.stage = Stage::Joining {
+                        work,
+                        reply,
+                        wanted,
+                    }
+                }
                 Err(problem) => {
                     let _ = reply.send(Err(problem));
                 }
@@ -236,14 +244,15 @@ impl<S: Surroundings> Desk<S> {
         }
     }
 
-    fn connect(&self, code: &str) -> Result<Joining, Problem> {
+    fn connect(&self, code: &str) -> Result<(Joining, oneshot::Sender<()>), Problem> {
         if !matches!(self.stage, Stage::Idle) || self.close_at.is_some() {
             return Err(Problem::Refused);
         }
         let code = AccessCode::parse(code).map_err(|_| Problem::MalformedCode)?;
         let server = self.server.clone().ok_or(Problem::NoService)?;
         let key = self.surroundings.key().ok_or(Problem::Unauthorized)?;
-        Ok(Box::pin(join(server, key, code)))
+        let (wanted, unwanted) = oneshot::channel();
+        Ok((Box::pin(join(server, key, code, unwanted)), wanted))
     }
 
     fn offer(&mut self, sdp: &str, reply: Reply<Accepted>) {
@@ -399,9 +408,15 @@ impl<S: Surroundings> Desk<S> {
     fn finish(&mut self) -> Option<Line> {
         match std::mem::replace(&mut self.stage, Stage::Idle) {
             Stage::Idle => None,
-            Stage::Joining { work, reply } => {
+            Stage::Joining {
+                work,
+                reply,
+                wanted,
+            } => {
                 // The server may have already given a place. Cutting this short
-                // would keep it taken for 30 s, also for this technician.
+                // would keep it taken for 30 s, also for this technician: it
+                // goes on until it can leave.
+                drop(wanted);
                 tokio::spawn(work);
                 let _ = reply.send(Err(Problem::Cancelled));
                 None
@@ -454,15 +469,33 @@ impl Line {
 }
 
 /// Takes a place beside the client's PC of that code, and agrees with it on a key.
-async fn join(server: Server, key: String, code: AccessCode) -> Result<Joined, Problem> {
+/// Once `unwanted` it leaves as soon as it has that place.
+async fn join(
+    server: Server,
+    key: String,
+    code: AccessCode,
+    unwanted: oneshot::Receiver<()>,
+) -> Result<Joined, Problem> {
     let place = Signal::join(&server, key, code.session_id.clone()).await;
-    let (mut signal, ice) = place.map_err(|error| {
+    let (signal, ice) = place.map_err(|error| {
         warn!(%error, "no place in the server");
         match error {
             SignalError::Refused(code) => refusal(code),
             _ => Problem::NoService,
         }
     })?;
+    tokio::select! {
+        biased;
+        _ = unwanted => Err(Problem::Cancelled),
+        joined = agree(signal, ice, code) => joined,
+    }
+}
+
+async fn agree(
+    mut signal: Signal,
+    ice: Vec<IceServer>,
+    code: AccessCode,
+) -> Result<Joined, Problem> {
     let until = Instant::now() + NEGOTIATION_WITHIN;
     let (handshake, message) = Handshake::start(Role::Technician, &code);
     drop(code);

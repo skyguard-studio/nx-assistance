@@ -135,8 +135,10 @@ impl crate::signal::Hook for Hook {
 }
 
 impl Drop for Hook {
-    /// Once it returns, Windows does not call it any more.
+    /// Once it returns, Windows does not call it any more. If its thread cannot
+    /// be told, it still takes nothing.
     fn drop(&mut self) {
+        self.has_focus.store(false, SeqCst);
         if let Some((thread, id)) = self.thread.take() {
             // SAFETY: a plain call. The thread has a queue since it said its id.
             let told = unsafe { PostThreadMessageW(id, WM_QUIT, WPARAM(0), LPARAM(0)) };
@@ -332,6 +334,21 @@ mod tests {
         };
         assert_eq!(taken.decide(lifted, true, now), Verdict::Take(None));
     }
+
+    /// If its thread cannot be told, the hook must let everything through.
+    #[test]
+    fn a_hook_that_goes_takes_nothing_more() {
+        let has_focus = Arc::new(AtomicBool::new(false));
+        let hook = Hook {
+            has_focus: has_focus.clone(),
+            thread: None,
+        };
+        crate::signal::Hook::image_focus(&hook, true);
+        assert!(has_focus.load(SeqCst));
+        drop(hook);
+        assert!(!has_focus.load(SeqCst));
+    }
+
     /// As Windows would call it, without setting any hook nor touching the
     /// keyboard.
     #[test]

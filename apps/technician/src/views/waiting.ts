@@ -6,6 +6,7 @@ import type { WaitingState } from "../state";
 export function waitingView(actions: Actions): View<WaitingState> {
   const title = element("h1", "");
   title.ariaLive = "polite";
+  title.tabIndex = -1;
   const hint = element("p", "hint");
   const cancel = button(es.waiting.cancel, "", () => actions.finish());
   return {
@@ -14,6 +15,7 @@ export function waitingView(actions: Actions): View<WaitingState> {
       write(title, es.waiting[phase]);
       write(hint, phase === "consent" ? es.waiting.consentHint : "");
     },
-    arrive: () => cancel.focus(),
+    // Not the button: the Enter of the code, or a second one, would press it.
+    arrive: () => title.focus(),
   };
 }

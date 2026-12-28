@@ -13,6 +13,9 @@ use nx_media::FIRST_ESTIMATE;
 use nx_protocol::MAX_CHANNEL_BYTES;
 use nx_transport::{Channel, Ending, HostEvent, HostPeer, TestNet, TransportError};
 use tokio::sync::{Mutex, MutexGuard};
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::System::Diagnostics::ToolHelp::*;
+use windows::Win32::System::Threading::*;
 
 const LOOPBACK: TestNet = TestNet {
     delay_ms: 0,
@@ -705,6 +708,96 @@ async fn technician_leaving_ends_the_connection() {
         host.send(Channel::Control, vec![1]),
         Err(TransportError::ChannelClosed)
     );
+}
+
+/// The network thread of each connection, stopped until this is dropped.
+struct Frozen(Vec<HANDLE>);
+
+impl Frozen {
+    fn new() -> Self {
+        let mut frozen = Self(Vec::new());
+        let mut entry = THREADENTRY32 {
+            dwSize: size_of::<THREADENTRY32>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the structure says its size, the handles are closed only once,
+        // and those threads belong to this process. The text of a name is lost,
+        // which for a test does not matter.
+        unsafe {
+            let all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0).unwrap();
+            let mut more = Thread32First(all, &mut entry);
+            while more.is_ok() {
+                if entry.th32OwnerProcessID == GetCurrentProcessId() {
+                    let access = THREAD_SUSPEND_RESUME | THREAD_QUERY_LIMITED_INFORMATION;
+                    let thread = OpenThread(access, false, entry.th32ThreadID).unwrap();
+                    let name = GetThreadDescription(thread).unwrap().to_string();
+                    if name.unwrap() == "nx-transport" {
+                        assert_ne!(SuspendThread(thread), u32::MAX);
+                        frozen.0.push(thread);
+                    } else {
+                        CloseHandle(thread).unwrap();
+                    }
+                }
+                more = Thread32Next(all, &mut entry);
+            }
+            CloseHandle(all).unwrap();
+        }
+        assert!(!frozen.0.is_empty(), "no network thread");
+        frozen
+    }
+}
+
+impl Drop for Frozen {
+    fn drop(&mut self) {
+        for thread in self.0.drain(..) {
+            // SAFETY: it is one of those above, and nobody else closes it.
+            unsafe {
+                ResumeThread(thread);
+                let _ = CloseHandle(thread);
+            }
+        }
+    }
+}
+
+/// As with the PC suspended, while Windows goes on keeping what arrives: the
+/// first thing that the thread finds on waking is a packet of the technician.
+#[tokio::test]
+async fn what_arrives_during_a_long_silence_does_not_hide_it() {
+    let _turn = turn().await;
+    let (mut host, mut technician) = connect(LOOPBACK).await;
+    technician.wait_open(3).await;
+    technician.send("input", b"before");
+    assert_eq!(next_data(&mut host).await.1, b"before");
+
+    let start = Instant::now();
+    let frozen = Frozen::new();
+    host.send_video(frame(0, true, 5_000));
+    // A little more than the longest silence.
+    while start.elapsed() < Duration::from_millis(5_500) {
+        technician.send("input", b"during");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let silence = start.elapsed();
+    drop(frozen);
+
+    // Nothing of what it sent counts, not even as a sign of life.
+    let lost = HostEvent::Disconnected(Ending::Lost);
+    loop {
+        match next_event(&mut host).await {
+            HostEvent::Data(..) => panic!("the connection went on"),
+            event if event == lost => break,
+            _ => {}
+        }
+    }
+    let told = host.silent_for().unwrap();
+    assert!(told >= silence, "{told:?} of {silence:?}");
+    // And it sees nothing more.
+    while let Ok(Some(seen)) = tokio::time::timeout(FRAME_TIME * 30, technician.seen.recv()).await {
+        assert!(
+            !matches!(seen, Seen::Frame(_)),
+            "an image after the silence"
+        );
+    }
 }
 
 #[tokio::test]

@@ -561,9 +561,13 @@ impl Connection<'_> {
 }
 
 /// How long the technician may take to come back, after that silence. If nobody
-/// noticed the cut for a while, as with the PC suspended, that time is gone.
+/// noticed the cut in its time, as with the PC suspended, all of it is gone.
 fn time_left(silence: Duration) -> Duration {
-    RECOVER_WITHIN.saturating_sub(silence.saturating_sub(CUT_NOTICED_WITHIN))
+    if silence <= CUT_NOTICED_WITHIN {
+        RECOVER_WITHIN
+    } else {
+        RECOVER_WITHIN.saturating_sub(silence)
+    }
 }
 
 #[cfg(test)]
@@ -575,7 +579,9 @@ mod tests {
         let seconds = Duration::from_secs;
         assert_eq!(time_left(seconds(0)), seconds(30));
         assert_eq!(time_left(seconds(5)), seconds(30));
-        assert_eq!(time_left(seconds(16)), seconds(20));
-        assert_eq!(time_left(seconds(60)), seconds(0));
+        assert_eq!(time_left(seconds(16)), seconds(14));
+        for all_of_it in [30, 33, 60] {
+            assert_eq!(time_left(seconds(all_of_it)), seconds(0));
+        }
     }
 }

@@ -33,6 +33,7 @@ windows = { workspace = true, features = [
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 tokio = { version = "1", features = ["test-util"] }
+windows = { workspace = true, features = ["Win32_System_Diagnostics_ToolHelp"] }
 
 [[test]]
 name = "host"

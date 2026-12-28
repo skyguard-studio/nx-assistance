@@ -595,12 +595,7 @@ impl<'a> Connection<'a> {
         if self.video.take_keyframe_request(now) {
             self.emit(HostEvent::KeyframeRequested)?;
         }
-        let patience = if self.connected {
-            SILENCE_TIMEOUT
-        } else {
-            CONNECT_TIMEOUT
-        };
-        let give_up_at = self.heard_at + patience;
+        let give_up_at = self.give_up_at();
         if now >= give_up_at {
             return Err(LOST);
         }
@@ -618,6 +613,15 @@ impl<'a> Connection<'a> {
                 Ok(self.rtc.handle_input(Input::Timeout(Instant::now()))?)
             }
         }
+    }
+
+    fn give_up_at(&self) -> Instant {
+        let patience = if self.connected {
+            SILENCE_TIMEOUT
+        } else {
+            CONNECT_TIMEOUT
+        };
+        self.heard_at + patience
     }
 
     /// Sends and reports everything ready, and returns when there will be more.
@@ -638,6 +642,11 @@ impl<'a> Connection<'a> {
 
     fn receive(&mut self, arrival: Arrival) -> Result<(), Finished> {
         let now = Instant::now();
+        // With the PC suspended nobody looks at the time, but Windows may keep
+        // what arrives. It does not undo so long a silence, nor hide it.
+        if now >= self.give_up_at() {
+            return Err(LOST);
+        }
         // Anybody can send to these sockets: ignore what makes no sense. Time
         // passes for `rtc` all the same, or a flood of it could stop its timers.
         let ignored = Input::Timeout(now);

@@ -12,7 +12,7 @@ Es la primera de cinco: ver la pantalla y controlar el mouse y el teclado con un
 - Con ventanas abiertas como administrador, el técnico las ve pero no puede usarlas. Mientras Windows pide permiso, o con la PC bloqueada, tampoco ve.
 - Muestra solo el monitor principal. No hay archivos, portapapeles, chat ni acceso sin alguien en la PC.
 - Los programas no están firmados, así que Windows avisa al abrirlos, y no se actualizan solos. Las dos aplicaciones tienen que ser de la misma versión.
-- En las ediciones "N" de Windows la aplicación del cliente no abre: les falta `mfplat.dll`, que viene en el "Media Feature Pack" de Microsoft.
+- En las ediciones "N" de Windows la aplicación del cliente no debería abrir: les falta `mfplat.dll`, que viene en el "Media Feature Pack" de Microsoft. No se probó.
 
 ## Qué hay en cada carpeta
 
@@ -66,8 +66,10 @@ $env:NX_SERVER = 'ws://127.0.0.1:18411/ws'; cargo run -p nx-client
 ```
 
 ```powershell
-$env:NX_SERVER = 'ws://127.0.0.1:18411/ws'; cargo run -p nx-technician
+$env:NX_KEY_FOLDER = "$env:TEMP\nx-prueba"; $env:NX_SERVER = 'ws://127.0.0.1:18411/ws'; cargo run -p nx-technician
 ```
+
+La segunda guarda la clave de prueba en una carpeta aparte, para no pisar la tuya. Pegá ahí el token.
 
 Al aceptar, destildá "Controlar mouse y teclado": en una sola PC estarías manejando tu propio mouse. Vas a ver la pantalla repetida adentro de sí misma; es lo esperado.
 

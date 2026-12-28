@@ -1,10 +1,62 @@
 {
-  "title": "NX Assistance",
+  "title": "NX Assistance Técnico",
+  "brand": "NX Computer",
   "testBuild": "Versión de prueba: no usar con clientes",
-  "state": {
-    "idle": "Sin conexión",
-    "connecting": "Conectando",
-    "connected": "Conectado",
-    "lost": "Se perdió la conexión"
+  "code": {
+    "title": "Código del cliente",
+    "hint": "Los 12 números que te dicta.",
+    "connect": "Conectar",
+    "changeKey": "Cambiar clave"
+  },
+  "key": {
+    "title": "Clave de técnico",
+    "hint": "Es la que te dio NX Computer. Queda guardada solo en esta PC y para tu usuario de Windows.",
+    "save": "Guardar",
+    "cancel": "Cancelar",
+    "invalid": "Eso no es una clave de técnico. Copiala entera y volvé a pegarla.",
+    "notSaved": "No se pudo guardar la clave en esta PC. Probá de nuevo."
+  },
+  "waiting": {
+    "joining": "Buscando la PC del cliente…",
+    "consent": "Esperando que el cliente acepte…",
+    "consentHint": "Tiene dos minutos para responder en su pantalla.",
+    "connecting": "Conectando…",
+    "cancel": "Cancelar"
+  },
+  "session": {
+    "screen": "Pantalla de la PC del cliente",
+    "direct": "Directa",
+    "relayed": "Por relé",
+    "rtt": "{n} ms",
+    "fps": "{n} fps",
+    "viewOnly": "Solo mirar",
+    "finish": "Finalizar",
+    "notice": {
+      "screenProtected": "Pantalla protegida: el cliente debe responder en su PC",
+      "inputRefused": "Esta ventana requiere permisos de administrador",
+      "imageFailed": "No se puede mostrar la imagen en esta PC. Finalizá y volvé a conectarte."
+    }
+  },
+  "ended": {
+    "back": "Volver",
+    "malformedCode": "El código tiene 12 números. Escribilo de nuevo.",
+    "badCode": "Ese código no existe o ya venció. Pedile uno nuevo al cliente.",
+    "wrongCode": "El código no es correcto. Pedile al cliente que te lo repita: después de tres errores deja de servir.",
+    "busy": "Otro técnico ya está usando ese código.",
+    "rateLimited": "Hubo demasiados intentos. Esperá unos minutos y volvé a probar.",
+    "unauthorized": "Tu clave de técnico no es válida. Revisala.",
+    "version": "Esta versión de NX Assistance no es compatible. Actualizala.",
+    "noService": "No se pudo conectar con el servicio. Revisá tu internet.",
+    "rejected": "El cliente no aceptó la conexión. Pedile un código nuevo para volver a intentar.",
+    "codeGone": "El código dejó de servir o la PC del cliente se desconectó. Pedile uno nuevo.",
+    "clientFinished": "El cliente finalizó la sesión.",
+    "connectionLost": "Se perdió la conexión con la PC del cliente.",
+    "security": "Cerramos la conexión porque no pudimos comprobar que fuera segura. Llamá al cliente antes de volver a intentar.",
+    "screenUnavailable": "La PC del cliente no puede mostrar su pantalla.",
+    "inputUnavailable": "La PC del cliente dejó de aceptar el mouse y el teclado."
+  },
+  "native": {
+    "noWebview": "A esta PC le falta un componente de Windows que NX Assistance necesita: Microsoft Edge WebView2.\n\nDescargalo de Microsoft, instalalo y volvé a abrir NX Assistance:\nhttps://go.microsoft.com/fwlink/p/?LinkId=2124703",
+    "crashed": "NX Assistance tuvo un problema y se cerró. Volvé a abrirlo."
   }
 }

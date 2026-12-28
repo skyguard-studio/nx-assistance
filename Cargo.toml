@@ -8,6 +8,7 @@ members = [
     "crates/media",
     "crates/protocol",
     "crates/server",
+    "crates/shell",
     "crates/signal",
     "crates/transport",
     "crates/trust",

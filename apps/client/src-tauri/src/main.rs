@@ -3,36 +3,34 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
-mod data;
 #[cfg(debug_assertions)]
 mod demo;
 mod desk;
 mod front;
-mod log;
 mod notice;
 mod once;
 mod page;
-mod server;
-mod texts;
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use nx_agent::{AgentConfig, Screen};
 use nx_input::{TrackedInput, WinInput};
+use nx_shell::{Crashed, DataFolder, Texts};
 use tauri::{AppHandle, Manager, RunEvent, async_runtime};
 use tokio::sync::{mpsc, watch};
 use tokio::time::timeout;
+use tracing::level_filters::LevelFilter;
 use tracing::{error, warn};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 
-use crate::data::DataFolder;
 use crate::desk::{Agent, EXIT_WITHIN, Request};
-use crate::front::{Crashed, Door, Front};
-use crate::texts::Texts;
+use crate::front::{Door, Front};
 
 fn main() {
-    log::start();
+    let level = LevelFilter::INFO;
+    let ours = [(env!("CARGO_CRATE_NAME"), level), ("nx_shell", level)];
+    nx_shell::start_log(nx_agent::log_filter(level).with_targets(ours));
     // Before any window: the technician sees and clicks real pixels.
     if let Err(error) = nx_media::declare_dpi_awareness() {
         warn!(%error, "sizes may be wrong");
@@ -40,12 +38,12 @@ fn main() {
     let Some(_only) = once::claim() else {
         return;
     };
-    let texts = Texts::load();
+    let texts = Texts::load(include_str!("../../src/i18n/es.json"));
     if tauri::webview_version().is_err() {
         return texts.tell(&texts.native.no_webview);
     }
     let crashed = Crashed::default();
-    let data = DataFolder::create();
+    let data = DataFolder::create("nx-assistance");
     let opened = data
         .as_ref()
         .map_err(ToString::to_string)
@@ -139,7 +137,7 @@ fn agent() -> Option<Agent> {
     }
     let input = TrackedInput::new(WinInput::default());
     let config = AgentConfig::new(
-        server::address()?,
+        nx_shell::server_address()?,
         Arc::new(Screen::default()),
         Box::new(input),
     );

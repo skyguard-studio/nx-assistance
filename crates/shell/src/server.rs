@@ -1,11 +1,11 @@
-//! Which server gives the codes. It is fixed when compiling, with the variable
+//! Which server introduces both PCs. It is fixed when compiling, with the variable
 //! `NX_SERVER`, so that nobody can point the program to another one.
 
-use nx_agent::ServerAddress;
+use nx_signal::ServerAddress;
 use tracing::warn;
 
-/// `None` if this build has none, or if it is malformed: then there is no code
-/// to dictate, and the program says so.
+/// `None` if this build has none, or if it is malformed: then nobody can connect,
+/// and the program says so.
 pub fn address() -> Option<ServerAddress> {
     // To try things out, never in what is given to anybody.
     #[cfg(debug_assertions)]

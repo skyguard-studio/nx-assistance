@@ -4,12 +4,12 @@
 use std::fs::OpenOptions;
 use std::sync::Mutex;
 
-use nx_agent::log_filter;
-use tracing::level_filters::LevelFilter;
+use tracing_subscriber::filter::Targets;
 use tracing_subscriber::prelude::*;
 
-/// Writes to the file that `NX_LOG_FILE` says, at the end if there is one.
-pub fn start() {
+/// Writes to the file that `NX_LOG_FILE` says, at the end if there is one. Only
+/// what `filter` lets through: some libraries write whole messages.
+pub fn start(filter: Targets) {
     let Some(path) = std::env::var_os("NX_LOG_FILE") else {
         return;
     };
@@ -19,9 +19,8 @@ pub fn start() {
     let lines = tracing_subscriber::fmt::layer()
         .with_ansi(false)
         .with_writer(Mutex::new(file));
-    let level = LevelFilter::INFO;
     tracing_subscriber::registry()
         .with(lines)
-        .with(log_filter(level).with_target(env!("CARGO_CRATE_NAME"), level))
+        .with(filter)
         .init();
 }

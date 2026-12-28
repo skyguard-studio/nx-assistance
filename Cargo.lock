@@ -2380,14 +2380,12 @@ dependencies = [
  "nx-input",
  "nx-media",
  "nx-protocol",
+ "nx-shell",
  "serde",
- "serde_json",
  "tauri",
  "tauri-build",
  "tokio",
  "tracing",
- "tracing-subscriber",
- "webview2-com",
  "windows 0.101.0",
 ]
 
@@ -2440,6 +2438,20 @@ dependencies = [
  "tracing-log",
  "tracing-subscriber",
  "tungstenite",
+]
+
+[[package]]
+name = "nx-shell"
+version = "0.1.0"
+dependencies = [
+ "nx-signal",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tracing",
+ "tracing-subscriber",
+ "webview2-com",
+ "windows 0.101.0",
 ]
 
 [[package]]

@@ -1,0 +1,20 @@
+[package]
+name = "nx-shell"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+nx-signal = { path = "../signal" }
+serde.workspace = true
+serde_json.workspace = true
+tauri.workspace = true
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+# The same as Tauri uses, for what it does not tell: that a page has crashed.
+webview2-com = "0.39"
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_UI_WindowsAndMessaging",
+] }

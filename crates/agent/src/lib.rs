@@ -11,8 +11,11 @@
 //!    everything with `EndReason::Security`.
 //! 3. Nothing is captured, and no connection is opened, until the person
 //!    accepts that very request.
-//! 4. Every ending lifts the keys that are still down before anything else, and
-//!    waits for it for a moment.
+//! 4. Every ending, and every cut, lifts the keys that are still down before
+//!    anything else, and waits for it for a moment.
+//! 5. After a cut only an offer that opens with the same key brings the session
+//!    back, only within 30 s, and only with what the person had allowed. After
+//!    the end nothing does.
 //!
 //! Every wait has a limit: the server may hide, delay, repeat, reorder or make
 //! up any message.
@@ -28,6 +31,7 @@ mod director;
 mod hands;
 mod limits;
 mod live;
+mod recovery;
 mod screen;
 mod session;
 mod turns;
@@ -78,12 +82,15 @@ pub enum AgentEvent {
     /// request from any other. The name comes from the server, which nobody
     /// has verified, and may be empty.
     ConsentRequested { request: u32, technician: String },
-    /// The technician is connected and may be seeing the screen.
+    /// The technician is connected and may be seeing the screen. It is said again
+    /// each time that it comes back after a cut.
     Started {
         technician: String,
         permissions: Permissions,
     },
-    /// Not used yet.
+    /// The connection was lost. For 30 s the same technician may come back without
+    /// asking, with the same permissions, and then there is another `Started`.
+    /// Meanwhile nothing is captured and nothing is down.
     Reconnecting,
     /// The request or the session is over, and everything is closed. Nothing
     /// that the technician pressed is still down, unless the mouse and the

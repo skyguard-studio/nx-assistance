@@ -14,6 +14,10 @@ pub struct Permissions {
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Answer {
+    /// The offer that it answers, by the sequence of the message that brought it:
+    /// `SecureChannel::last_opened` here is `last_sent` there. After a cut there
+    /// may be several, and an answer to an old one may still be on its way.
+    pub offer: u64,
     pub sdp: String,
     pub permissions: Permissions,
 }
@@ -22,6 +26,7 @@ pub struct Answer {
 impl fmt::Debug for Answer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Answer")
+            .field("offer", &self.offer)
             .field("sdp", &format_args!("{} bytes", self.sdp.len()))
             .field("permissions", &self.permissions)
             .finish()

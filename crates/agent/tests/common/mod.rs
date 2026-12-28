@@ -978,6 +978,30 @@ impl<S: VideoSource> Session<S> {
         reason
     }
 
+    /// The technician vanishes, and the client's PC finds out by itself.
+    pub async fn cut(&mut self) {
+        // Another one that has not connected yet.
+        self.media = Media::new().await;
+        assert_eq!(self.agent.event().await, AgentEvent::Reconnecting);
+        // For the server to say that it is there, before the clock moves.
+        real_pause(QUIET).await;
+    }
+
+    /// The technician offers itself with its new connection, and connects.
+    pub async fn come_back(&mut self) {
+        let answer = self.offer_again().await;
+        self.media.connect(&answer.sdp);
+        let started = self.agent.event().await;
+        assert!(matches!(started, AgentEvent::Started { .. }), "{started:?}");
+        self.media.wait_open().await;
+    }
+
+    pub async fn offer_again(&mut self) -> Answer {
+        let offer = self.media.offer.as_bytes();
+        self.technician.send(Kind::Offer, offer).await;
+        self.technician.answer().await
+    }
+
     /// Only the technician's side is missing, which needs this answer.
     pub async fn accepted(
         server: RealServer,
@@ -1012,6 +1036,16 @@ pub async fn session_through(
     ice: Vec<IceServer>,
     net: TestNet,
 ) -> (Agent, Wire, SecureChannel, Media) {
+    let (session, _) = session_and_offer(server, ice, net).await;
+    session
+}
+
+/// The same, and the offer that began it as it was sent.
+pub async fn session_and_offer(
+    server: &FakeServer,
+    ice: Vec<IceServer>,
+    net: TestNet,
+) -> ((Agent, Wire, SecureChannel, Media), Vec<u8>) {
     let mut agent = Agent::with(server.address(), Scene::Works, net);
     agent.ask(AgentCommand::NewCode).await;
     let mut wire = server.register("4821").await;
@@ -1027,7 +1061,7 @@ pub async fn session_through(
     media.connect(&decode_signal::<Answer>(&answer).unwrap().sdp);
     assert!(matches!(agent.event().await, AgentEvent::Started { .. }));
     media.wait_open().await;
-    (agent, wire, channel, media)
+    ((agent, wire, channel, media), offer)
 }
 
 /// Holds the sessions, which share the thread of the test, until their screens

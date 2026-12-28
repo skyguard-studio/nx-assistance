@@ -110,6 +110,17 @@ impl SecureChannel {
         Ok(msg)
     }
 
+    /// The sequence of the last message sealed here, or 0. For the other end it is
+    /// that of the same message.
+    pub fn last_sent(&self) -> u64 {
+        self.last_sent
+    }
+
+    /// The sequence of the last message opened here, or 0.
+    pub fn last_opened(&self) -> u64 {
+        self.last_opened
+    }
+
     /// Any failure closes the channel for good.
     pub fn open(&mut self, msg: &[u8]) -> Result<(Kind, Vec<u8>), TrustError> {
         let keys = self.keys.as_ref().ok_or(TrustError::Closed)?;

@@ -11,7 +11,7 @@ use tracing::{info, warn};
 
 use crate::hands::Hands;
 use crate::limits::*;
-use crate::live;
+use crate::live::{self, Offer};
 use crate::{AgentCommand, AgentConfig, AgentEvent, Net, VideoSource};
 
 pub(crate) async fn run(
@@ -407,7 +407,7 @@ pub(crate) struct Request {
     pub technician: String,
     pub ice: Vec<IceServer>,
     pub channel: SecureChannel,
-    pub offer: String,
+    pub offer: Offer,
 }
 
 impl Attempt {
@@ -433,10 +433,10 @@ impl Attempt {
                 Err(_) => Progress::Failed,
             },
             Step::Offer(mut channel) => {
-                let Ok((Kind::Offer, offer)) = channel.open(payload) else {
+                let Ok((Kind::Offer, sdp)) = channel.open(payload) else {
                     return Progress::Failed;
                 };
-                let Ok(offer) = String::from_utf8(offer) else {
+                let Some(offer) = Offer::new(sdp, &channel) else {
                     return Progress::Failed;
                 };
                 Progress::Proven(Request {

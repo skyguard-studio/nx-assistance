@@ -290,6 +290,7 @@ impl Wire {
 
 fn accepted(control: bool) -> Vec<u8> {
     encode(&Answer {
+        offer: 1,
         sdp: ANSWER.into(),
         permissions: Permissions {
             view: true,

@@ -44,6 +44,21 @@ fn same_code_opens_offer_and_answer() {
     assert_eq!(tech.open(&answer).unwrap(), (Kind::Answer, ANSWER.to_vec()));
 }
 
+/// Some are lost on the way.
+#[test]
+fn both_ends_give_the_same_number_to_a_message() {
+    let (mut host, mut tech) = channels(CODE, CODE);
+    assert_eq!((tech.last_sent(), host.last_opened()), (0, 0));
+    for arrives in [true, false, true] {
+        let offer = tech.seal(Kind::Offer, OFFER).unwrap();
+        if arrives {
+            host.open(&offer).unwrap();
+            assert_eq!(host.last_opened(), tech.last_sent());
+        }
+    }
+    assert_eq!(host.last_opened(), 3);
+}
+
 #[test]
 fn every_kind_and_an_empty_body_round_trip() {
     let (mut host, mut tech) = confirmed();

@@ -11,6 +11,15 @@ pub const CONSENT_WITHIN: Duration = Duration::from_secs(120);
 /// Preparing the direct connection. `HostPeer` gives the relays 2 s.
 pub const ACCEPT_WITHIN: Duration = Duration::from_secs(10);
 
+/// For the technician to come back after a cut, whatever it tries meanwhile.
+pub const RECOVER_WITHIN: Duration = Duration::from_secs(30);
+/// `HostPeer` notices a cut after 5 s of silence. If it took longer than this,
+/// the PC was suspended.
+pub const CUT_NOTICED_WITHIN: Duration = Duration::from_secs(6);
+/// Between two looks at the clock during a cut. The time that this PC spends
+/// suspended counts, but does not end any wait.
+pub const LOOK_AGAIN_AFTER: Duration = Duration::from_secs(1);
+
 /// For the reason of the ending to reach the technician.
 pub const FAREWELL_WITHIN: Duration = Duration::from_millis(500);
 /// Closing the direct connection.

@@ -434,7 +434,7 @@ async fn a_cut_before_the_session_is_not_noticed() {
     drop(wire);
     server.nobody_comes().await;
     agent.accept(request, true).await;
-    advance(4).await;
+    advance(2).await;
     let mut wire = server.resume("4821", "third", "fourth").await;
     let (kind, _) = channel.open(&wire.relayed_by_agent().await).unwrap();
     assert_eq!(kind, Kind::Answer);
@@ -527,15 +527,14 @@ async fn coming_back_has_a_limit_of_30_s() {
     let (mut agent, wire, _) = waiting(&server).await;
     drop(wire);
     server.nobody_comes().await;
-    // After 1, 3, 7 and 15 s; the next one would be too late.
-    for pause in [1, 2, 4, 8] {
-        advance(pause - 1).await;
+    // After 1, 3, 5... and 29 s; the next one would be too late.
+    advance(1).await;
+    drop(server.accept_tcp().await);
+    for _ in 0..14 {
         server.nobody_comes().await;
-        advance(1).await;
+        advance(2).await;
         drop(server.accept_tcp().await);
-        server.nobody_comes().await;
     }
-    advance(14).await;
     agent.silent().await;
     advance(1).await;
     assert_eq!(agent.event().await, AgentEvent::ServerUnreachable);
@@ -584,13 +583,14 @@ async fn an_unreachable_server_is_tried_with_growing_pauses() {
     agent.code_shown().await;
 }
 
-/// It lets the agent in and throws it out, to keep it busy.
+/// It lets the agent in and throws it out, to keep it busy. The place is lost in
+/// 30 s, so the pauses cannot be long either.
 #[tokio::test(start_paused = true)]
-async fn a_server_that_drops_everybody_is_tried_less_and_less() {
+async fn a_server_that_drops_everybody_is_tried_now_and_then() {
     let _frozen = freeze();
     let server = FakeServer::start().await;
     let (mut agent, mut wire, _) = waiting(&server).await;
-    for (n, pause) in [1, 2, 4, 8, 16].into_iter().enumerate() {
+    for (n, pause) in [1, 2, 2, 2].into_iter().enumerate() {
         drop(wire);
         server.nobody_comes().await;
         advance(pause - 1).await;

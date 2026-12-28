@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::future::Future;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -161,6 +161,15 @@ impl HostPeer {
         }
     }
 
+    /// How long ago the technician gave its last sign of life. `None` if it never
+    /// connected.
+    ///
+    /// It is over after 5 s of it, but nobody notices anything while the PC is
+    /// suspended, and this counts that time.
+    pub fn silent_for(&self) -> Option<Duration> {
+        self.shared.silent_for()
+    }
+
     /// Ends the connection and waits until its thread and sockets are gone.
     pub async fn close(mut self) {
         self.shared.stop();
@@ -185,6 +194,10 @@ struct Shared {
     /// Tells the network thread to look at the rest again.
     wake: Arc<Notify>,
     stopping: AtomicBool,
+    created_at: Instant,
+    /// When the technician gave its last sign of life, in milliseconds since
+    /// then. Zero if it has not connected.
+    heard_at_ms: AtomicU64,
 }
 
 impl Shared {
@@ -197,7 +210,20 @@ impl Shared {
             event_added: Notify::new(),
             wake,
             stopping: AtomicBool::new(false),
+            created_at: Instant::now(),
+            heard_at_ms: AtomicU64::new(0),
         }
+    }
+
+    fn heard(&self) {
+        let ms = self.created_at.elapsed().as_millis() as u64;
+        self.heard_at_ms.store(ms.max(1), Ordering::Relaxed);
+    }
+
+    fn silent_for(&self) -> Option<Duration> {
+        let ms = self.heard_at_ms.load(Ordering::Relaxed);
+        let heard_at = Duration::from_millis(ms);
+        (ms != 0).then(|| self.created_at.elapsed().saturating_sub(heard_at))
     }
 
     fn outbox(&self) -> MutexGuard<'_, Outbox> {
@@ -635,6 +661,7 @@ impl<'a> Connection<'a> {
         }
         if self.connected {
             self.heard_at = now;
+            self.shared.heard();
         }
         // A bad packet does not end the connection. If it did any harm, the
         // next `poll_output` will tell. But `rtc` skips its timers after one.
@@ -649,6 +676,7 @@ impl<'a> Connection<'a> {
             Event::Connected => {
                 self.connected = true;
                 self.heard_at = Instant::now();
+                self.shared.heard();
                 let relayed = self.path.is_some_and(|(from, to)| {
                     self.relays.contains(&from) || self.relays.contains(&to)
                 });

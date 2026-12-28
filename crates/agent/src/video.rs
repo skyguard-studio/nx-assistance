@@ -16,8 +16,9 @@ pub trait VideoSource: Send + Sync + 'static {
     /// Sends images until [`VideoLink::wait_ready`] returns `false`, and then
     /// returns at once.
     ///
-    /// Each session calls it once, on a thread for it alone, and only after the
-    /// person has accepted. So it can create, use and drop here what belongs to
+    /// Each session calls it once, and once more each time that the technician
+    /// comes back after a cut, on a thread for it alone, and only after the person
+    /// has accepted. So it can create, use and drop here what belongs to
     /// a single thread. It starts before the connection is ready, to get ready
     /// meanwhile.
     ///

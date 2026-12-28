@@ -631,7 +631,13 @@ async fn every_ending_lifts_what_is_down_and_only_once() {
         }
         let all = [KEY, click(true), click(false), lifted];
         until("they are lifted", || journal.all().len() >= all.len()).await;
-        advance(1).await;
+        if reason == EndReason::ConnectionLost {
+            assert_eq!(agent.event().await, AgentEvent::Reconnecting);
+            agent.silent().await;
+            advance(30).await;
+        } else {
+            advance(1).await;
+        }
         assert_eq!(agent.ended().await, reason);
         drop(agent);
         real_pause(Duration::from_millis(50)).await;
@@ -795,6 +801,11 @@ async fn finish_tells_the_technician() {
     advance(1).await;
     assert_eq!(session.agent.ended().await, EndReason::ClientFinished);
     assert_eq!(session.agent.journal.all(), [InputEvent::ReleaseAll]);
+    // This technician did not close when it was told, so the way there might not
+    // work any more.
+    let (kind, reason) = session.technician.open().await.unwrap();
+    assert_eq!(kind, Kind::End);
+    assert_eq!(decode_channel(&reason), Ok(EndReason::ClientFinished));
     let left = session.technician.wire.recv::<FromServer>().await;
     assert_eq!(left, FromServer::PeerLeft);
     // And everything starts again.
@@ -869,18 +880,6 @@ async fn finish_works_before_the_technician_connects() {
     assert_eq!(decode_channel(&reason), Ok(EndReason::ClientFinished));
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_technician_that_vanishes_ends_with_connection_lost() {
-    let _frozen = freeze();
-    let mut session = Session::start(true).await;
-    session.media.send("input", &KEY);
-    let journal = session.agent.journal.clone();
-    until("the key arrives", || journal.all() == [KEY]).await;
-    drop(session.media);
-    assert_eq!(session.agent.ended().await, EndReason::ConnectionLost);
-    assert_eq!(journal.all(), [KEY, InputEvent::ReleaseAll]);
-}
-
 /// The source hears first that the connection is over, and returns.
 #[tokio::test(start_paused = true)]
 async fn a_lost_connection_is_not_blamed_on_the_screen() {
@@ -893,7 +892,7 @@ async fn a_lost_connection_is_not_blamed_on_the_screen() {
     }
     hold_until_the_screens_end(&sessions);
     for mut session in sessions {
-        assert_eq!(session.agent.ended().await, EndReason::ConnectionLost);
+        assert_eq!(session.agent.event().await, AgentEvent::Reconnecting);
     }
 }
 

@@ -2,13 +2,14 @@
 //! and carries messages. It does not look inside them.
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use nx_protocol::{
     ErrorCode, FromServer, IceServer, PROTOCOL_VERSION, ToServer, decode_signal, encode,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 use tokio_tungstenite::tungstenite::Message;
 use tracing::info;
@@ -50,6 +51,8 @@ impl Server {
 pub struct Signal {
     outgoing: mpsc::Sender<ToServer>,
     incoming: mpsc::Receiver<FromServer>,
+    /// Asks the task to make sure that the connection works.
+    doubt: Arc<Notify>,
 }
 
 impl fmt::Debug for Signal {
@@ -94,7 +97,9 @@ impl Signal {
         let (place, resume_token) = claim(&mut socket, request).await?;
         let (outgoing, outgoing_rx) = mpsc::channel(MAX_SIGNAL_QUEUE);
         let (incoming_tx, incoming) = mpsc::channel(MAX_SIGNAL_QUEUE);
+        let doubt = Arc::new(Notify::new());
         let line = Line {
+            doubt: doubt.clone(),
             server: server.clone(),
             place: place.clone(),
             resume_token,
@@ -103,7 +108,12 @@ impl Signal {
             pauses: Pauses::new(),
         };
         tokio::spawn(line.attend(socket));
-        Ok((Self { outgoing, incoming }, place))
+        let signal = Self {
+            outgoing,
+            incoming,
+            doubt,
+        };
+        Ok((signal, place))
     }
 
     /// Sends a message to whoever is in the room, if anybody. It arrives once
@@ -113,12 +123,20 @@ impl Signal {
         let _ = self.outgoing.try_send(ToServer::Relay { payload });
     }
 
+    /// Makes sure that the connection to the server works, because something else
+    /// has just been lost: a dead one says nothing. The server has 3 s to give a
+    /// sign of life, or this comes back to its place with another connection.
+    pub fn check(&self) {
+        self.doubt.notify_one();
+    }
+
     /// Leaves the place, and waits until the server has heard of it or 2 s have
     /// passed. Only for before the process exits: dropping it does the same.
     pub async fn leave(self) {
         let Self {
             outgoing,
             mut incoming,
+            ..
         } = self;
         drop(outgoing);
         while incoming.recv().await.is_some() {}
@@ -195,6 +213,7 @@ struct Line {
     resume_token: String,
     outgoing: mpsc::Receiver<ToServer>,
     incoming: mpsc::Sender<FromServer>,
+    doubt: Arc<Notify>,
     pauses: Pauses,
 }
 
@@ -222,7 +241,7 @@ impl Line {
     }
 
     async fn talk(&mut self, socket: &mut Socket) -> Ending {
-        let mut heard_at = Instant::now();
+        let mut hear_by = Instant::now() + SILENCE;
         loop {
             tokio::select! {
                 message = self.outgoing.recv() => {
@@ -235,11 +254,17 @@ impl Line {
                         return Ending::Lost;
                     }
                 }
-                heard = hear(socket, &self.incoming, heard_at) => {
+                () = self.doubt.notified() => {
+                    if ask(socket).await.is_err() {
+                        return Ending::Lost;
+                    }
+                    hear_by = hear_by.min(Instant::now() + CHECK_WITHIN);
+                }
+                heard = hear(socket, &self.incoming, hear_by) => {
                     if heard.is_err() {
                         return Ending::Lost;
                     }
-                    heard_at = Instant::now();
+                    hear_by = Instant::now() + SILENCE;
                 }
             }
         }
@@ -249,7 +274,7 @@ impl Line {
     async fn resume(&mut self) -> Option<Socket> {
         let give_up_at = Instant::now() + RESUME_WITHIN;
         loop {
-            let pause = self.pauses.take();
+            let pause = self.pauses.take().min(LONGEST_RESUME_PAUSE);
             let attempt = async {
                 sleep(pause).await;
                 let mut socket = connect(&self.server).await?;
@@ -315,18 +340,26 @@ async fn write(socket: &mut Socket, message: &ToServer) -> Result<(), Lost> {
     }
 }
 
+/// Whether anybody is there. Any message is an answer.
+async fn ask(socket: &mut Socket) -> Result<(), Lost> {
+    match timeout(CHECK_WITHIN, socket.send(Message::Ping("".into()))).await {
+        Ok(Ok(())) => Ok(()),
+        _ => Err(Lost),
+    }
+}
+
 /// Reads one message and hands it over. If the future is dropped, that message
 /// stays where it was.
 async fn hear(
     socket: &mut Socket,
     incoming: &mpsc::Sender<FromServer>,
-    heard_at: Instant,
+    hear_by: Instant,
 ) -> Result<(), Lost> {
     let Ok(room) = incoming.reserve().await else {
         // Nobody listens, and the other end of the queue is about to say so.
         return std::future::pending().await;
     };
-    let message = timeout_at(heard_at + SILENCE, socket.next()).await;
+    let message = timeout_at(hear_by, socket.next()).await;
     match message.map_err(|_| Lost)? {
         Some(Ok(Message::Text(text))) => {
             room.send(decode_signal(text.as_bytes()).map_err(|_| Lost)?);

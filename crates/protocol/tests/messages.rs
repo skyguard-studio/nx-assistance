@@ -28,6 +28,7 @@ fn ice() -> IceServer {
 
 fn answer() -> Answer {
     Answer {
+        offer: 1,
         sdp: "v=0 fingerprint".into(),
         permissions: Permissions {
             view: true,
@@ -183,7 +184,10 @@ fn wire_format_is_tagged_camel_case_with_base64() {
     );
     assert_eq!(
         json(&answer()),
-        serde_json::json!({"sdp": "v=0 fingerprint", "permissions": {"view": true, "control": false}})
+        serde_json::json!({
+            "offer": 1, "sdp": "v=0 fingerprint",
+            "permissions": {"view": true, "control": false}
+        })
     );
     assert_eq!(
         json(&cursor_shape(1, 2)),

@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use nx_agent::{AgentConfig, Screen};
 use nx_input::{TrackedInput, WinInput};
-use tauri::{AppHandle, RunEvent, async_runtime};
+use tauri::{AppHandle, Manager, RunEvent, async_runtime};
 use tokio::sync::{mpsc, watch};
 use tokio::time::timeout;
 use tracing::{error, warn};
@@ -122,6 +122,10 @@ struct Closing {
 impl Drop for Closing {
     fn drop(&mut self) {
         self.closed.send_replace(true);
+        // Until its pages are gone WebView2 does not let go of its files.
+        for window in self.app.webview_windows().values() {
+            let _ = window.destroy();
+        }
         self.app.exit(0);
     }
 }

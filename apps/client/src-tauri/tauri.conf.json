@@ -5,8 +5,7 @@
   "identifier": "com.nxcomputer.assistance.client",
   "build": {
     "beforeBuildCommand": "npm run build",
-    "frontendDist": "../dist",
-    "windows": { "staticVCRuntime": true }
+    "frontendDist": "../dist"
   },
   "app": {
     "windows": [],

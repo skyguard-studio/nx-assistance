@@ -62,3 +62,35 @@ Necesitan las dos apps (desde la Tarea 12) y dos PC.
 - [ ] **Una red lenta**
   - **Qué hacer:** limitar la conexión de una de las dos PC a 1 Mbps y después a 2,5. En la PC del cliente, desplazar una página larga durante unos 5 segundos y detenerse; hacer lo mismo con una que tenga algo pequeño que se mueva siempre, como un círculo de carga o un anuncio, y con una que tenga un video en una parte; reproducir un video a pantalla completa; escribir en el Bloc de notas.
   - **Resultado esperado:** mientras la página se desplaza la imagen pierde nitidez pero avanza, y al detenerse el texto vuelve a verse nítido, también si en la página queda algo moviéndose, en menos de un segundo. Con un video que esa red no pueda llevar, el texto puede perder nitidez otra vez uno o dos segundos después, y se queda así mientras dure el video, salvo por un intento de volver a verlo nítido a los 30 segundos y otros cada vez más separados: en cada uno la imagen va a saltos uno o dos segundos. Con un video que sí pueda llevar, algunas páginas con más animaciones tardan hasta 30 segundos en verse nítidas. Al cambiar no hay un parpadeo negro ni un salto de la imagen, y el mouse sigue cayendo en su sitio. Al escribir, el texto nunca pierde nitidez.
+
+## Tarea 11: app del cliente
+
+Las que dicen "con una sesión" necesitan las dos apps (desde la Tarea 12) y dos PC, con permiso de control.
+
+- [ ] **Una PC donde nadie instaló nada**
+  - **Qué hacer:** copiar solo `nx-client.exe` a una PC con Windows recién instalado y abrirlo con doble clic. Abrirlo otra vez sin cerrar el primero. Cerrarlo. Repetir en una PC con una edición "N" de Windows.
+  - **Resultado esperado:** abre y muestra un código. El segundo doble clic trae al frente la ventana que ya estaba, con el mismo código. Al cerrar no queda la carpeta `%TEMP%\nx-assistance`. En la edición "N" se espera que no abra, porque le falta `mfplat.dll`: anotar qué mensaje aparece.
+- [ ] **El aviso, con el mouse**
+  - **Qué hacer:** con una sesión, arrastrar el aviso desde el nombre con el mouse de la PC del cliente, también más allá de los bordes. Escribir en el Bloc de notas desde la PC del técnico, hacer clic en el nombre del aviso y seguir escribiendo sin hacer clic en otro lugar. Pulsar "Finalizar" en el aviso.
+  - **Resultado esperado:** el aviso sigue al mouse y nunca sale de la pantalla. Después del clic en él, lo que se escribe sigue llegando al Bloc de notas. "Finalizar" termina la sesión.
+- [ ] **El Administrador de tareas sobre el aviso**
+  - **Qué hacer:** con una sesión, abrir el Administrador de tareas en la PC del cliente y activar "Siempre visible" en su configuración. Llevarlo encima del aviso. Con él ahí, abrir "Ejecutar nueva tarea". Arrastrar el aviso para que quede debajo. Después maximizarlo.
+  - **Resultado esperado:** en un segundo el aviso se va a un lugar libre y se queda ahí, también con el diálogo abierto. No se lo puede dejar debajo. Con el Administrador maximizado, a los 10 segundos la sesión termina y se lee "Cerramos la conexión porque no se pudo mostrar el aviso de que alguien está conectado."
+- [ ] **Autorización de Windows y pantalla de bloqueo con el aviso**
+  - **Qué hacer:** con una sesión, abrir algo que pida permiso de administrador y esperar 15 segundos antes de responder "No". Pulsar Windows+L, esperar 15 segundos y volver a entrar.
+  - **Resultado esperado:** la sesión sigue, y al volver al escritorio el aviso está a la vista.
+- [ ] **Cambios de pantalla con el aviso**
+  - **Qué hacer:** con una sesión y el aviso en la esquina inferior derecha, cambiar la resolución y la escala (125 % y 150 %), mover la barra de tareas a otro borde si se puede, conectar y quitar un segundo monitor y crear otro escritorio virtual (Windows+Ctrl+D).
+  - **Resultado esperado:** en un segundo el aviso está entero en el monitor principal, con el texto y el botón del tamaño que corresponde. Se ve en todos los escritorios virtuales.
+- [ ] **Apagar con una sesión**
+  - **Qué hacer:** con una sesión, dejar apretada Mayús desde la PC del técnico y apagar la PC del cliente desde el menú Inicio. Repetir cerrando la sesión de Windows y volver a entrar.
+  - **Resultado esperado:** Windows no pregunta por NX Assistance ni se demora más de unos segundos. El técnico ve que terminó el cliente, y no una conexión perdida. Al volver a entrar no queda ninguna tecla apretada.
+- [ ] **Suspender con un código a la vista**
+  - **Qué hacer:** con un código a la vista, suspender la PC. Reanudarla a los dos minutos. Repetir reanudándola a los 15.
+  - **Resultado esperado:** a los dos minutos, la cuenta descontó el tiempo suspendido, o hay un código nuevo. A los 15 no se ve el código vencido: dice que venció, o que no hay conexión y después aparece uno nuevo.
+- [ ] **Lector de pantalla, contraste alto y texto grande**
+  - **Qué hacer:** con el Narrador, oír el código y responder un pedido de conexión solo con el teclado. Activar un tema de contraste. Poner el tamaño del texto de Windows en 200 %.
+  - **Resultado esperado:** el Narrador lee el código cifra por cifra, no lee la cuenta regresiva a cada segundo y anuncia el pedido con el nombre del técnico. Con contraste alto se distinguen los botones y las casillas. Con el texto al 200 % no se corta nada y el código sigue en una línea.
+- [ ] **Permiso del firewall**
+  - **Qué hacer:** en la primera sesión con una PC en otra red, y en otra dentro de la misma red, mirar si Windows pregunta por el firewall en la PC del cliente. Responder "Cancelar".
+  - **Resultado esperado:** la sesión conecta igual. Anotar si apareció la pregunta, porque confundiría a la persona.

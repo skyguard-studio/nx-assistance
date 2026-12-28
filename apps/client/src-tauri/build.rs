@@ -21,6 +21,12 @@ fn main() {
     // The address of the server, see `server.rs`.
     println!("cargo:rerun-if-env-changed=NX_SERVER");
     let commands = tauri_build::AppManifest::new().commands(COMMANDS);
-    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))
-        .expect("cannot prepare the application");
+    // It must open on a PC where nobody has installed anything. Not in
+    // `tauri.conf.json`: versions of the command line of Tauri that are still
+    // about do not know it there.
+    let windows = tauri_build::WindowsAttributes::new().static_vc_runtime(true);
+    let attributes = tauri_build::Attributes::new()
+        .app_manifest(commands)
+        .windows_attributes(windows);
+    tauri_build::try_build(attributes).expect("cannot prepare the application");
 }

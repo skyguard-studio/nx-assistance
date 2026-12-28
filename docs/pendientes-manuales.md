@@ -94,3 +94,9 @@ Las que dicen "con una sesión" necesitan las dos apps (desde la Tarea 12) y dos
 - [ ] **Permiso del firewall**
   - **Qué hacer:** en la primera sesión con una PC en otra red, y en otra dentro de la misma red, mirar si Windows pregunta por el firewall en la PC del cliente. Responder "Cancelar".
   - **Resultado esperado:** la sesión conecta igual. Anotar si apareció la pregunta, porque confundiría a la persona.
+- [ ] **Partes de Windows que se ponen sobre el aviso**
+  - **Qué hacer:** con una sesión, con permiso de control y alguien frente a la PC del cliente, abrir allí la Vista de tareas (Windows+Tab), el panel de emojis (Windows+.) y el historial del portapapeles (Windows+V), y dejar abierto cada uno 15 segundos.
+  - **Resultado esperado:** la sesión no termina sola por creer que algo tapa el aviso. Al cerrarlos, el aviso está a la vista.
+- [ ] **La Lupa y el aviso**
+  - **Qué hacer:** con una sesión, con permiso de control y alguien frente a la PC del cliente, ampliar la pantalla con la Lupa (Windows y +) desde la PC del técnico y recorrerla con el mouse.
+  - **Resultado esperado:** anotar si se puede dejar el aviso fuera de la vista de la persona mientras el técnico trabaja en otra parte, y durante cuánto tiempo.

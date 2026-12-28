@@ -166,13 +166,17 @@ impl Notice {
         Ok(in_sight)
     }
 
-    /// Whether another window is over its name, its middle or its button.
+    /// Whether another window is over its name, its middle or its button, or
+    /// over the upper or the lower half of them.
     fn is_covered(&self) -> bool {
         let Ok(rect) = self.rect() else {
             return true;
         };
-        let (width, y) = (rect.right - rect.left, (rect.top + rect.bottom) / 2);
-        let points = [2, 5, 9].map(|tenths| (rect.left + width * tenths / 10, y));
+        let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+        let points = [2, 5, 9].map(|across| {
+            let x = rect.left + width * across / 10;
+            [2, 5, 8].map(|down| (x, rect.top + height * down / 10))
+        });
         let mut window = self.hwnd();
         for _ in 0..WINDOWS_ABOVE {
             // SAFETY: plain calls, which fail if the window is gone.
@@ -183,7 +187,7 @@ impl Notice {
                     Err(_) => return !IsWindow(Some(window)).as_bool(),
                 }
             }
-            if covers(window, &points) {
+            if covers(window, points.as_flattened()) {
                 return true;
             }
         }
@@ -497,7 +501,7 @@ mod tests {
     }
 
     /// An owned window is always above its owner, as the Task Manager is.
-    fn window(owner: Option<HWND>, style: WINDOW_EX_STYLE, at: Corner) -> HWND {
+    fn window(owner: Option<HWND>, style: WINDOW_EX_STYLE, at: Corner, size: Corner) -> HWND {
         // SAFETY: plain calls about a window of this thread, of a class that
         // Windows has.
         unsafe {
@@ -508,8 +512,8 @@ mod tests {
                 WS_POPUP,
                 at.0,
                 at.1,
-                SIZE.0,
-                SIZE.1,
+                size.0,
+                size.1,
                 owner,
                 None,
                 None,
@@ -521,11 +525,15 @@ mod tests {
         }
     }
 
+    /// With real windows on the screen, for a moment.
     #[test]
+    #[ignore = "hardware"]
     fn covered_by_a_disabled_window_it_leaves_and_is_not_grabbed_any_more() {
         nx_media::declare_dpi_awareness().unwrap();
-        let place = Area::now().unwrap().places()[5];
-        let own = window(None, WINDOW_EX_STYLE(0), place);
+        let area = Area::now().unwrap();
+        let (place, size) = (area.places()[5], area.size);
+        let none = WINDOW_EX_STYLE(0);
+        let own = window(None, none, place, size);
         let notice = Notice {
             window: own.0 as isize,
             door: Door::new(tokio::sync::mpsc::unbounded_channel().0),
@@ -534,9 +542,21 @@ mod tests {
         };
         notice.put(place, true).unwrap();
         assert!(!notice.is_covered());
-        window(Some(own), WS_EX_LAYERED | WS_EX_TRANSPARENT, place);
+        window(Some(own), WS_EX_LAYERED | WS_EX_TRANSPARENT, place, size);
         assert!(!notice.is_covered(), "an overlay");
-        let above = window(Some(own), WINDOW_EX_STYLE(0), place);
+        for top in [0, size.1 / 2] {
+            let half = window(
+                Some(own),
+                none,
+                (place.0, place.1 + top),
+                (size.0, size.1 / 2),
+            );
+            assert!(notice.is_covered(), "half of it, from {top}");
+            // SAFETY: a plain call about a window of this thread.
+            unsafe { DestroyWindow(half).unwrap() };
+            assert!(!notice.is_covered());
+        }
+        let above = window(Some(own), none, place, size);
         // SAFETY: a plain call about a window of this thread.
         let _ = unsafe { EnableWindow(above, false) };
         assert!(notice.is_covered());

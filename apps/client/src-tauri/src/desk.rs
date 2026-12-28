@@ -9,7 +9,8 @@
 //!   be read;
 //! - the notice is in sight from before the agent hears `Accept` until it says
 //!   `Ended`, or the session is finished;
-//! - closing the app during a session finishes it first.
+//! - closing the app during a session finishes it first;
+//! - a session that is finished and does not end takes the app with it.
 
 use std::future::pending;
 use std::time::Duration;
@@ -31,8 +32,9 @@ const BEAT: Duration = Duration::from_millis(500);
 /// something covers it everywhere, or whoever looks after the windows is stuck.
 /// 10 s.
 const LOOKS_WITHOUT_NOTICE: u32 = 20;
-/// For the session to end before the app exits without it. The agent takes
-/// 4.5 s at most.
+/// For a session to end once it is finished. Then the app exits without it:
+/// only the end of the process is sure to stop the video. The agent takes 4.5 s
+/// at most.
 pub const EXIT_WITHIN: Duration = Duration::from_secs(6);
 
 /// How a page hears what it has to show.
@@ -96,13 +98,14 @@ pub async fn run(
         uptime,
         page: None,
         notice: None,
-        closing: None,
+        closing: false,
+        deadline: None,
     };
     desk.new_code();
     let mut beat = interval(BEAT);
     beat.set_missed_tick_behavior(MissedTickBehavior::Delay);
     while !desk.can_exit() {
-        let closing = desk.closing;
+        let deadline = desk.deadline;
         tokio::select! {
             event = next(&mut events) => match event {
                 Some(event) => desk.hear(event),
@@ -117,7 +120,7 @@ pub async fn run(
                 None => desk.close(),
             },
             _ = beat.tick(), if desk.needs_beat() => desk.beat(),
-            () = sleep_until(closing.unwrap_or_else(Instant::now)), if closing.is_some() => {
+            () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
                 warn!("the session does not end: exiting without it");
                 return;
             }
@@ -141,8 +144,10 @@ struct Desk<W, U> {
     page: Option<Page<PageEvent>>,
     /// The page of the notice, while it works.
     notice: Option<Page<Option<NoticeEvent>>>,
-    /// The app is closing, and until when it waits for the session.
-    closing: Option<Instant>,
+    /// The app exits as soon as there is no session.
+    closing: bool,
+    /// Until when it waits for a session that is finished.
+    deadline: Option<Instant>,
 }
 
 enum State {
@@ -291,7 +296,7 @@ impl<W: Windows, U: Fn() -> Duration> Desk<W, U> {
             }
             Request::WatchNotice(page) => {
                 self.notice = Some(page);
-                self.tell();
+                self.tell_notice();
             }
             Request::NewCode => self.new_code(),
             Request::GoBack => {
@@ -399,20 +404,21 @@ impl<W: Windows, U: Fn() -> Duration> Desk<W, U> {
         info!(?cause, "finishing");
         session.stage = Stage::Finishing;
         session.cause = cause;
+        self.deadline = Some(Instant::now() + EXIT_WITHIN);
         self.command(command);
         self.tell();
     }
 
     fn close(&mut self) {
-        if self.closing.is_none() {
+        if !self.closing {
             info!("closing");
-            self.closing = Some(Instant::now() + EXIT_WITHIN);
+            self.closing = true;
             self.finish(Reason::ClientFinished);
         }
     }
 
     fn can_exit(&self) -> bool {
-        self.closing.is_some() && !matches!(self.state, State::Session(_))
+        self.closing && !matches!(self.state, State::Session(_))
     }
 
     fn needs_beat(&self) -> bool {
@@ -448,6 +454,7 @@ impl<W: Windows, U: Fn() -> Duration> Desk<W, U> {
         self.state = state;
         self.tell();
         if had_notice && !matches!(self.state, State::Session(_)) {
+            self.deadline = None;
             self.windows.hide_notice();
         }
     }
@@ -458,6 +465,10 @@ impl<W: Windows, U: Fn() -> Duration> Desk<W, U> {
         if let Some(page) = &self.page {
             page(self.shown());
         }
+        self.tell_notice();
+    }
+
+    fn tell_notice(&self) {
         if let Some(notice) = &self.notice {
             notice(match &self.state {
                 State::Session(session) => Some(NoticeEvent {

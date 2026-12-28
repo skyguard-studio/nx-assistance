@@ -141,6 +141,14 @@ impl Desk {
         self.commands.try_recv().ok()
     }
 
+    /// The next one, which may come as late as the notice is given up.
+    async fn late_command(&mut self) -> Option<AgentCommand> {
+        let patience = Duration::from_secs(11);
+        let command = timeout(patience, self.commands.recv()).await.ok().flatten();
+        settle().await;
+        command
+    }
+
     fn shows(&self) -> PageEvent {
         self.page.lock().unwrap().last().expect("nothing").clone()
     }
@@ -469,9 +477,8 @@ async fn the_agent_does_not_hear_accept_without_a_notice() {
         desk.windows.answers.store(case != 1, SeqCst);
         desk.request(1).await;
         desk.accept(1).await;
-        sleep(Duration::from_secs(11)).await;
-        settle().await;
-        assert_eq!(desk.command(), Some(AgentCommand::Reject { request: 1 }));
+        let reject = AgentCommand::Reject { request: 1 };
+        assert_eq!(desk.late_command().await, Some(reject), "case {case}");
         assert_eq!(desk.shows(), PageEvent::Finishing);
         desk.hear(AgentEvent::Ended(EndReason::Rejected)).await;
         assert_eq!(desk.shows(), ended(Reason::NoticeUnavailable));
@@ -488,9 +495,8 @@ async fn a_session_that_loses_its_notice_is_finished() {
             1 => desk.windows.answers.store(false, SeqCst),
             _ => desk.ask(Request::NoticeCrashed).await,
         }
-        sleep(Duration::from_secs(11)).await;
-        settle().await;
-        assert_eq!(desk.command(), Some(AgentCommand::Finish), "case {case}");
+        let finish = Some(AgentCommand::Finish);
+        assert_eq!(desk.late_command().await, finish, "case {case}");
         assert_eq!(desk.command(), None, "once is enough");
         desk.hear(AgentEvent::Ended(EndReason::ClientFinished))
             .await;
@@ -588,6 +594,18 @@ async fn a_page_that_reloads_sees_the_present_state() {
     assert_eq!(desk.shows(), PageEvent::ServerUnreachable);
 }
 
+/// Drawing the request again would tick what the person has unticked.
+#[tokio::test(start_paused = true)]
+async fn a_notice_that_reloads_does_not_touch_the_main_page() {
+    let mut desk = Desk::open().await;
+    desk.request(1).await;
+    let drawn = desk.page.lock().unwrap().len();
+    desk.ask(Request::NoticeCrashed).await;
+    desk.load_notice().await;
+    assert_eq!(desk.notice_shows(), None);
+    assert_eq!(desk.page.lock().unwrap().len(), drawn);
+}
+
 #[tokio::test(start_paused = true)]
 async fn closing_without_a_session_exits_at_once() {
     for event in [
@@ -636,6 +654,30 @@ async fn closing_does_not_wait_for_ever() {
     sleep(EXIT_WITHIN - BEAT).await;
     assert!(!desk.is_over().await);
     timeout(BEAT * 2, &mut desk.work).await.unwrap().unwrap();
+}
+
+/// Neither does the person who presses "Finalizar": if the agent is stuck, only
+/// the end of the process is sure to stop the video.
+#[tokio::test(start_paused = true)]
+async fn finishing_does_not_wait_for_ever() {
+    for hears in [true, false] {
+        let mut desk = Desk::session().await;
+        if !hears {
+            desk.commands.close();
+        }
+        desk.ask(Request::Finish).await;
+        sleep(EXIT_WITHIN - BEAT).await;
+        assert!(!desk.is_over().await);
+        let over = timeout(BEAT * 2, &mut desk.work).await;
+        assert!(over.is_ok(), "hears: {hears}");
+    }
+
+    let mut desk = Desk::session().await;
+    desk.ask(Request::Finish).await;
+    desk.hear(AgentEvent::Ended(EndReason::ClientFinished))
+        .await;
+    sleep(EXIT_WITHIN * 2).await;
+    assert!(!desk.is_over().await, "it had ended");
 }
 
 #[tokio::test(start_paused = true)]

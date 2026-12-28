@@ -5,25 +5,32 @@ import type { CodeState } from "../state";
 
 export const codeView: View<CodeState> = (state, actions, gone) => {
   switch (state.status) {
-    case "shown":
-      return shown(state, actions, gone);
+    case "shown": {
+      const left = secondsLeft(state.until);
+      // Otherwise it would be on the screen until somebody looked at the time.
+      return left > 0 ? shown(state, left, actions, gone) : over("expired", actions);
+    }
     case "preparing":
       return element("section", "code", element("h1", "", es.code.preparing));
     case "noServer":
       return element("section", "code", element("h1", "", es.code.noServer));
     case "expired":
     case "invalidated":
-      return element("section", "code", element("h1", "", es.code[state.status]), again(actions));
+      return over(state.status, actions);
     case "none":
       return element("section", "code", again(actions));
   }
 };
+
+const over = (how: "expired" | "invalidated", actions: Actions) =>
+  element("section", "code", element("h1", "", es.code[how]), again(actions));
 
 const again = (actions: Actions) =>
   button(es.code.new, "newCode", "primary", () => actions.newCode());
 
 function shown(
   { groups, until }: Extract<CodeState, { status: "shown" }>,
+  left: number,
   actions: Actions,
   gone: AbortSignal,
 ): HTMLElement {
@@ -36,17 +43,19 @@ function shown(
   countdown.role = "timer";
   // It would be read every second.
   countdown.ariaLive = "off";
-  const tick = () => {
-    // From when it ends, so that nothing that stops the page makes it wrong.
-    const left = Math.ceil((until - performance.now()) / 1000);
-    if (left <= 0) return actions.expired();
+  const tell = (left: number) => {
     const text = es.code.expires.replace("{tiempo}", clock(left));
     if (countdown.textContent !== text) countdown.textContent = text;
   };
-  const timer = setInterval(tick, 250);
+  tell(left);
+  const timer = setInterval(() => {
+    const left = secondsLeft(until);
+    if (left > 0) tell(left);
+    else actions.expired();
+  }, 250);
   gone.addEventListener("abort", () => clearInterval(timer));
 
-  const view = element(
+  return element(
     "section",
     "code",
     element("h1", "", es.code.title),
@@ -60,8 +69,11 @@ function shown(
     ),
     element("p", "warning", es.code.warning),
   );
-  tick();
-  return view;
+}
+
+/** From when it ends, so that nothing that stops the page makes it wrong. */
+function secondsLeft(until: number): number {
+  return Math.ceil((until - performance.now()) / 1000);
 }
 
 function clock(seconds: number): string {

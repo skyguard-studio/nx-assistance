@@ -70,6 +70,12 @@ describe("the code", () => {
     vi.restoreAllMocks();
   });
 
+  it("is not drawn once its time is over", () => {
+    show(code(0));
+    expect(place.textContent).toBe(es.code.expired + es.code.new);
+    expect(actions.expired).not.toHaveBeenCalled();
+  });
+
   it("is gone with its view, and so is its countdown", () => {
     show(code(1));
     show({ view: "code", status: "expired" });

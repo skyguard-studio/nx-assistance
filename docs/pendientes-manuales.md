@@ -28,8 +28,8 @@ Si algo no pasa como dice, anotá el paso, la hora y lo que se leía en cada pan
   - **Qué hacer:** hacé clic en la imagen y apretá Alt+Tab, la tecla Windows y Windows+E. Después hacé clic en otro programa de tu PC y repetilo.
   - **Qué tiene que pasar:** con la imagen activa actúan solo en la PC del cliente. Con otro programa adelante, solo en la tuya.
 - [ ] **5. Windows+L con una tecla apretada** (3 min)
-  - **Qué hacer:** hacé clic en la imagen, dejá apretada Mayús y apretá Windows+L en tu teclado. Soltá todo, volvé a entrar a tu PC y escribí unas letras: primero en el Bloc de notas del cliente y después en un programa tuyo.
-  - **Qué tiene que pasar:** se bloquea tu PC, no la del cliente. Al volver la sesión sigue, y en los dos lados las letras salen en minúscula: no quedó Mayús apretada.
+  - **Qué hacer:** hacé clic en el Bloc de notas del cliente, dejá apretada la `j` y, sin soltarla, apretá Windows+L en tu teclado. Mirá la PC del cliente. Soltá todo y volvé a entrar a tu PC. Hacé clic en el Bloc de notas del cliente y escribí unas letras; después, en un programa tuyo.
+  - **Qué tiene que pasar:** se bloquea tu PC, no la del cliente, y ahí la fila de `j` deja de crecer. Al volver la sesión sigue, y en los dos lados sale solo lo que escribís: no quedó ninguna tecla apretada.
 - [ ] **6. Una ventana de administrador** (4 min)
   - **Qué hacer:** en la PC del cliente, abrí otro Bloc de notas con "Ejecutar como administrador". Mirá tu pantalla antes de responder "Sí" en la del cliente. Después, desde la tuya, hacé clic en esa ventana y escribí. Por último, hacé clic en el Bloc de notas común.
   - **Qué tiene que pasar:** mientras Windows pregunta, leés "Pantalla protegida: el cliente debe responder en su PC". En la ventana de administrador no pasa nada y leés "Esta ventana requiere permisos de administrador". Los dos mensajes se van solos, y en el Bloc de notas común seguís escribiendo.

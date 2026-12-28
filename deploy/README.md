@@ -136,12 +136,10 @@ sudo sed -i "s/CAMBIAR_DOMINIO/$RELE/" /etc/nx-assistance/config.toml
 sudo sed -i "s|^#external-ip=.*|external-ip=$IP_PUBLICA/$IP_LOCAL|" /etc/turnserver.conf
 ```
 
-Ahora el secreto que comparten. Es la llave del relé: se crea acá, no se muestra y no sale del servidor.
+Ahora el secreto que comparten. Es la llave del relé: se crea acá, no se muestra y no sale del servidor. Pegá la línea tal cual, con las comillas simples: así tampoco queda en los registros.
 
 ```bash
-SECRETO="$(openssl rand -hex 32)"
-sudo sed -i "s/CAMBIAR_SECRETO/$SECRETO/" /etc/turnserver.conf /etc/nx-assistance/config.toml
-unset SECRETO
+sudo sh -c 's=$(openssl rand -hex 32) && printf "s/CAMBIAR_SECRETO/%s/\n" "$s" | sed -i -f /dev/stdin /etc/turnserver.conf /etc/nx-assistance/config.toml'
 ```
 
 ### La cuenta del técnico
@@ -203,13 +201,18 @@ sudo systemctl restart nginx
 sudo ss -lntup | grep -E "nginx|turnserver|nx-server"
 ```
 
-**El certificado sirve para los dos nombres.** Las dos veces tiene que terminar con `Verify return code: 0 (ok)`:
+**El certificado sirve para los dos nombres.** Debajo de cada uno tiene que decir `Verified peername`, con ese mismo nombre:
 
 ```bash
 for nombre in "$SITIO" "$RELE"; do
-  openssl s_client -connect "$nombre:443" -servername "$nombre" < /dev/null 2> /dev/null | grep "Verify return code"
+  echo "== $nombre"
+  timeout 10 openssl s_client -connect "$nombre:443" -servername "$nombre" -verify_hostname "$nombre" < /dev/null 2>&1 | grep -E "Verified peername|error"
 done
 ```
+
+- **No aparece nada, o dice `connect`:** no se pudo conectar. Comprobá que los dos anden, con `systemctl is-active nginx coturn`, que el nombre apunte a la IP del servidor y que el puerto 443 esté abierto.
+- **Dice `verify error`:** el certificado no es el de ese nombre. Repetí los pasos 5 y 7.
+- **Dice `alert`:** nginx no conoce ese nombre. Repetí el paso 7.
 
 **El relé tomó la lista de direcciones prohibidas.** Tiene que mostrar una línea `Black listing` por cada `denied-peer-ip`:
 
@@ -265,7 +268,7 @@ Marcá "relay" y apretá "Gather candidates". Con cada una tiene que aparecer un
 | El técnico ve que su clave no vale | Las líneas `[[accounts]]` no son las de ese token. Creá otra cuenta y reemplazalas. |
 | Funciona en la misma red y no entre dos distintas | El relé: repetí la prueba del paso 9 y revisá los puertos UDP en el cortafuegos del proveedor. |
 
-Los registros no guardan direcciones de los clientes, salvo cuando nginx no puede entregar una conexión: eso queda en `/var/log/nginx/error.log`, que se borra solo a los 14 días.
+Los registros no guardan direcciones de los clientes, salvo cuando nginx no puede entregar una conexión: eso queda en `/var/log/nginx/error.log`. Ubuntu empieza un archivo nuevo cada día en que hubo algo y guarda los 14 anteriores, así que con pocos errores pueden pasar meses hasta que se borre.
 
 ## Mantenimiento
 
@@ -276,10 +279,7 @@ Los registros no guardan direcciones de los clientes, salvo cuando nginx no pued
 - **Si el secreto del relé se filtra**, creá otro. Corta las sesiones que pasan por el relé:
 
   ```bash
-  SECRETO="$(openssl rand -hex 32)"
-  sudo sed -i "s/^static-auth-secret=.*/static-auth-secret=$SECRETO/" /etc/turnserver.conf
-  sudo sed -i "s/^secret = .*/secret = \"$SECRETO\"/" /etc/nx-assistance/config.toml
-  unset SECRETO
+  sudo sh -c 's=$(openssl rand -hex 32) && printf "s/^static-auth-secret=.*/static-auth-secret=%s/\ns/^secret = .*/secret = \"%s\"/\n" "$s" "$s" | sed -i -f /dev/stdin /etc/turnserver.conf /etc/nx-assistance/config.toml'
   sudo systemctl restart coturn nx-server
   ```
 

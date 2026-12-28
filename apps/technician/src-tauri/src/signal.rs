@@ -248,8 +248,8 @@ impl<S: Surroundings> Desk<S> {
 
     fn offer(&mut self, sdp: &str, reply: Reply<Accepted>) {
         let is_offer = !sdp.is_empty() && sdp.len() <= MAX_SDP;
-        let (mut line, until) = match std::mem::replace(&mut self.stage, Stage::Idle) {
-            Stage::Ready { line, until } if is_offer => (line, until),
+        let mut line = match std::mem::replace(&mut self.stage, Stage::Idle) {
+            Stage::Ready { line, .. } if is_offer => line,
             other => {
                 self.stage = other;
                 let _ = reply.send(Err(Problem::Refused));
@@ -263,7 +263,7 @@ impl<S: Surroundings> Desk<S> {
         info!("waiting for the person at the client's PC");
         self.stage = Stage::Asked {
             line,
-            until: until.max(Instant::now() + CONSENT_WITHIN),
+            until: Instant::now() + CONSENT_WITHIN,
             reply,
         };
     }

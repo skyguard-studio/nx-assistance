@@ -461,16 +461,24 @@ async fn messages_take_the_place_of_video() {
             .unwrap();
     }
     host.send_video(frame(0, true, 1_000));
-    let waited = technician.next_frame().await.received_at - start;
-    // Those are at the first estimate. What is left of them gets shorter when
-    // there turns out to be more capacity, and longer on a busy PC.
-    let mut most = FIRST_ESTIMATE;
-    while let Ok(event) = tokio::time::timeout(Duration::ZERO, host.next_event()).await {
-        if let HostEvent::Bandwidth(bps) = event.expect("still connected") {
-            most = most.max(bps);
+    // Those are at the first estimate. What is left of them takes no longer if it
+    // falls, and is shorter when it rises after that. The estimates have to be
+    // read as they come: only the last one waits.
+    let (mut lowest, mut highest) = (FIRST_ESTIMATE, FIRST_ESTIMATE);
+    let frame = technician.next_frame();
+    tokio::pin!(frame);
+    let waited = loop {
+        tokio::select! {
+            biased;
+            event = host.next_event() => {
+                if let HostEvent::Bandwidth(bps) = event.expect("still connected") {
+                    (lowest, highest) = (lowest.min(bps), highest.max(bps));
+                }
+            }
+            frame = &mut frame => break frame.received_at - start,
         }
-    }
-    let shorter = f64::from(FIRST_ESTIMATE) / f64::from(most);
+    };
+    let shorter = f64::from(lowest) / f64::from(highest);
     let least = Duration::from_millis(250).mul_f64(shorter);
     let least = least.saturating_sub(Duration::from_millis(40));
     assert!(waited >= least, "{waited:?} of {least:?}");

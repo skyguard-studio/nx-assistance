@@ -138,6 +138,7 @@ pub struct Video {
 }
 
 impl Video {
+    #[cfg(feature = "test-net")]
     pub fn start(source: Arc<dyn VideoSource>, sender: VideoSender) -> Self {
         Self::start_again(source, sender, Arc::default())
     }

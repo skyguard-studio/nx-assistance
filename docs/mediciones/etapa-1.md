@@ -490,7 +490,7 @@ Con la pantalla quieta no se codifica ni se envía nada, solo se mira cada 1 ms 
 
 ## Tarea 10: calidad según la red y cursor (26 y 27 de diciembre de 2026)
 
-**Veredicto: el retraso de los clics no empeora más de un 10 % en ningún perfil (p50 y p95), y en una red lenta lo que se mueve sin parar deja de ser una serie de fotos.** Con pérdidas (`loss`), los peores momentos sí pueden ser más largos: está debajo de la tabla. El p95 de `lan` es de 82 a 83 ms (meta: 100) con 57 fps (meta: 55) y el de `internet`, de 122 a 135 (meta: 140). Con 1 Mbps, un texto que se desplaza pasa de unas 2 imágenes por segundo a entre 6 y 8. Dos metas no se cumplen siempre: a 1 Mbps el tamaño menor tarda de 0,9 a 1,8 s en llegar (meta: 1 s), y por hardware, con una película con ruido, el cambio deja hasta 361 ms entre dos imágenes (meta: 300).
+**Veredicto: el retraso de los clics no empeora más de un 10 % en ningún perfil (p50 y p95), y en una red lenta lo que se mueve sin parar deja de ser una serie de fotos.** Tampoco alarga los peores momentos con pérdidas (`loss`): está debajo de la tabla. El p95 de `lan` es de 82 a 83 ms (meta: 100) con 57 fps (meta: 55) y el de `internet`, de 122 a 135 (meta: 140). Con 1 Mbps, un texto que se desplaza pasa de unas 2 imágenes por segundo a entre 6 y 8. Dos metas no se cumplen siempre: a 1 Mbps el tamaño menor tarda de 0,9 a 1,8 s en llegar (meta: 1 s), y por hardware, con una película con ruido, el cambio deja hasta 361 ms entre dos imágenes (meta: 300).
 
 ### Condiciones
 
@@ -543,16 +543,14 @@ Con la pantalla quieta no se codifica ni se envía nada, solo se mira cada 1 ms 
 
 En ms. Los promedios de los p95 de los clics: `lan`, de 86 a 83; `internet`, de 134 a 127; `loss`, de 198 a 211; `software`, de 82 a 82; `slow`, de 347 a 345. El de `loss` cambia mucho de una ejecución a otra, de 155 a 280 entre todas las que se hicieron con un código u otro: con 200 clics y un 5 % de paquetes perdidos, cae justo en el borde de los que tocan una pérdida. Las dos primeras ejecuciones de "después" de `lan`, `internet` y `software` son de antes de otra corrección, que solo afecta a redes de menos de 3 Mbps.
 
-**En `loss` hay más tiempo por encima de 250 ms, y no se sabe cuánto es del código.** En la tabla pasa de entre 0 y 0,2 % a entre 0,9 y 1,3 %, y el peor instante, de 248 a 344 ms a 428 a 685. Los dos lados son de sesiones distintas, y entre sesiones cambia mucho: en la de "después", el código con límite dio también de 1,0 a 1,3 %, con 466 a 646 ms en el peor instante, así que no es por haber quitado el límite. Pero ese código ya es de esta tarea. Las cuatro sesiones en las que "antes" se alternó con algún código de esta tarea, todos anteriores al final:
+**En `loss` la tabla parece peor, y no lo es.** El tiempo con más de 250 ms pasa en ella de entre 0 y 0,2 % a entre 0,9 y 1,3 %, y el peor instante, de 248 a 344 ms a 428 a 685. Pero los dos lados son de sesiones distintas, y entre sesiones cambia mucho. Repetido alternando las dos versiones, 12 ejecuciones de `a9d64e4` y 12 de `be17296`, sin nadie en el equipo (27 de diciembre, desde las 19:05). Promedios:
 
-| Sesión | "Antes": tiempo con más de 250 ms; peor instante (ms) | Con código de esta tarea |
-|---|---|---|
-| 1 | 0,7 %; 516 | 0,1 %; 291 |
-| 2 | 0 y 1,4 %; 247 y 445 | 0,5, 0,6, 3,1 y 2,4 %; 434, 358, 626 y 476 |
-| 3 | 0 y 0,2 %; 248 y 343 | 0 y 0,5 %; 243 y 436 |
-| 4 | 0,2 y 0 %; 344 y 251 | 0,5 y 1,0 %; 357 y 467 |
+| `loss` | Clics p50 / p95 | Cualquier instante p95 / máx. | Tiempo con más de 250 ms | fps |
+|---|---|---|---|---|
+| Antes | 118,6 / 202,8 | 136,0 / 341,8 | 0,35 % | 44,2 |
+| Después | 119,1 / 195,9 | 130,0 / 292,5 | 0,15 % | 44,9 |
 
-En tres de las cuatro salió más con el código de esta tarea. Son pocas ejecuciones para saber si es él, y no se descarta.
+De una ejecución a otra, el p95 de los clics va de 168 a 262 ms antes y de 154 a 269 después, y el tiempo con más de 250 ms, de 0,01 a 1,02 % y de 0 a 0,68 %.
 
 Con límite de imágenes por segundo y sin él, alternando. "Sin límite" junta el código final con los dos pasos anteriores, que solo cambian lo que cuentan los mensajes y en la sonda casi no hay. Promedios:
 
@@ -609,7 +607,7 @@ Con los codificadores reales a 1080p y una conexión simulada, 4 s de movimiento
 
 A 1 Mbps salen de 2 a 5 veces más imágenes, con más o menos la mitad de retraso, o menos. A 2,5 Mbps, por software, tres veces más con un texto que se desplaza. Con la película con ruido la ganancia es menor: un 18 % más de imágenes por software y de un 25 a un 28 % por hardware.
 
-**Por hardware, un texto que se desplaza a 2,5 Mbps tiene dos comportamientos**, sin que se sepa qué elige uno u otro. Unas veces el codificador hace imágenes baratas, de 5 KB, y salen de 46 a 53 por segundo; otras cada una le cuesta unos 21 KB, y salen 12, con 166 / 211 ms. Con el código final fue lo primero en 9 de 14 ejecuciones; las tres de la tabla lo son. A 2,9 Mbps lo fue en 5 de 5 (de 44 a 60 por segundo), y a 1,6 y 2 Mbps en ninguna de 6 (de 8 a 15). A 2,5 Mbps, aun el caso malo da más del doble de imágenes que el tamaño entero. Dar más bits por imagen cuando hay menos imágenes lo empujaba a ese caso, así que no se hace.
+**Por hardware, un texto que se desplaza a 2,5 Mbps tiene dos comportamientos**, sin que se sepa qué elige uno u otro. Unas veces el codificador hace imágenes baratas, de 5 KB, y salen de 46 a 53 por segundo; otras cada una le cuesta unos 21 KB, y salen 12, con 166 / 211 ms. Fue lo primero en 9 de 14 ejecuciones, entre ellas las tres de la tabla, y en 1 de las 3 que se hicieron tras las correcciones de más abajo. A 2,9 Mbps lo fue en 5 de 5 (de 44 a 60 por segundo), y a 1,6 y 2 Mbps en ninguna de 6 (de 8 a 15). A 2,5 Mbps, aun el caso malo da más del doble de imágenes que el tamaño entero. Dar más bits por imagen cuando hay menos imágenes lo empujaba a ese caso, así que no se hace.
 
 Las imágenes solo se reducen con lo que se mueve sin parar y además no cabe en la red. No se reducen con una película que cabe (no gana imágenes, y el texto de alrededor se ve peor), tampoco si antes se desplazó la página, ni la primera imagen de una sesión, ni una página nueva. Una página nueva saldría antes si fuera más pequeña (a 1 Mbps, 385 ms a 0,75 frente a 733 por hardware, y 320 frente a 782 por software), pero su texto no pasa de 16,7 dB a 0,75 ni de 13,3 a 0,5: no se lee hasta que vuelve a su tamaño.
 
@@ -626,10 +624,10 @@ Las imágenes solo se reducen con lo que se mueve sin parar y además no cabe en
 Cuatro ejecuciones de cada caso; la primera fila por hardware a 1 Mbps, tres con el código final.
 
 - El otro codificador se abre mientras la conexión todavía lleva la imagen anterior, y por eso la pausa es menor que lo que tarda en abrirse. Con una película con ruido esa imagen es más pequeña y no lo tapa del todo: por hardware, entre una imagen y la siguiente pasan hasta 341 y 361 ms (346 y 386 en ejecuciones posteriores), más que los 300 de la meta. Para bajarlo haría falta tener el segundo codificador abierto de antemano, y las placas limitan cuántos puede haber.
-- **La meta de 1 s no se cumple a 1 Mbps.** Por hardware se cumplía en 2 de 4 ejecuciones (de 0,88 a 1,24 s) hasta que se corrigió lo de las películas que se abren con una página, más abajo. Para saber que algo sigue moviéndose hacen falta dos imágenes enteras, y cada una tarda allí de 0,6 a 0,9 s en salir. Para decidirlo antes habría que mirar también, durante la primera, cuánto de la pantalla cambia, que hoy solo se usa para saber cuándo termina. A 2 Mbps, por hardware, en 3 de 6 ejecuciones el cambio llegó a los 2 s: mientras tanto salían unas 15 imágenes enteras por segundo, que es donde está el límite para achicarlas.
-- El codificador no se cambia más de dos veces cada 10 s: se achica y vuelve. En las 70 ejecuciones con movimiento, entre 1 y 2,9 Mbps, lo hizo justo dos veces, y nunca volvió al tamaño entero en mitad del movimiento.
+- **La meta de 1 s no se cumple a 1 Mbps.** Por hardware se cumplía en 2 de 4 ejecuciones (de 0,88 a 1,24 s) hasta que se corrigió lo de las películas que se abren con una página, más abajo. Para saber que algo sigue moviéndose hacen falta dos imágenes enteras, y cada una tarda allí de 0,6 a 0,9 s en salir. Qué partes de la pantalla cambian también decide cuándo empieza, pero solo desde la segunda imagen: tiene que cambiar tanto como en la anterior, y seguir cambiando mientras sale. Para decidirlo antes habría que creerlo ya durante la primera, que puede ser solo una página nueva. A 2 Mbps, por hardware, en 3 de 6 ejecuciones el cambio llegó a los 2 s: mientras tanto salían unas 15 imágenes enteras por segundo, que es donde está el límite para achicarlas.
+- Lo que empieza y se detiene no achica las imágenes más de una vez cada 10 s: son dos cambios de codificador, achicar y volver. Los intentos de más abajo son aparte, uno cada 30 s como mucho. En las 70 ejecuciones con movimiento, entre 1 y 2,9 Mbps, lo hizo justo dos veces, y nunca volvió al tamaño entero en mitad del movimiento.
 
-**Si después sigue moviéndose otra cosa**, el resto de la página tiene que volver a leerse. Lo que tarda cada imagen no dice si lo que sigue cabría entero: el codificador gasta el bitrate que tiene, y una película que cabe da imágenes de 11 a 30 ms a los dos tamaños. Se mira cuánto de la pantalla cambia, que Windows lo dice con cada captura: si es menos del 90 % de lo que cambiaba lo que hizo achicar, eso ya terminó. En un Edge de verdad, una página que se desplaza cambia siempre el 74,06 % de la pantalla, también con un video dentro, y ese video solo, siempre el 25,14 %.
+**Si después sigue moviéndose otra cosa**, el resto de la página tiene que volver a leerse. Lo que tarda cada imagen no dice si lo que sigue cabría entero: el codificador gasta el bitrate que tiene, y una película que cabe da imágenes de 11 a 30 ms a los dos tamaños. Se mira qué partes de la pantalla cambian, que Windows lo dice con cada captura. La pantalla se divide en 16 × 8 partes, y se cuentan las que cambiaron en los últimos 0,3 s: si son menos del 90 % de las que cambiaban al achicar, eso ya terminó. En un Edge de verdad, una página que se desplaza cambia siempre el 74,06 % de la pantalla, también con un video dentro, y ese video solo, siempre el 25,14 %.
 
 Un texto que se desplaza de 5 a 7 s, y desde ahí hasta los 22 s una película de 960 × 540 con grano, a 30 por segundo. Desde que el texto se detiene hasta que se abre otra vez el codificador del tamaño entero (por hardware, la primera imagen tarda otros 0,25 s), una ejecución de cada caso:
 
@@ -659,8 +657,39 @@ Lo mismo con un círculo de carga de 32, 96 o 200 píxeles, 8, 30 o 60 veces por
 | Software, 2,5 Mbps | **no volvía mientras durara** | de 0,56 a 0,93 s | de 0,37 a 0,44 s |
 | Software, 1 Mbps | de 1,51 a 1,56 s | de 0,47 a 0,91 s | de 0,35 a 0,50 s |
 
-- **Lo que no cabe y sigue** se queda pequeño hasta que termina, sin volver a probar. Solo si viene después de algo mayor se ve una vez entero: con una película con ruido de 1280 × 720 tras el mismo texto, vuelve a los 0,33 a 0,46 s y se achica otra vez unos 10 s después del primer cambio (a los 15,6 a 16,2 s), y ahí se queda.
-- **No distingue una película que cambia tanto como lo anterior**: una a pantalla completa justo después de algo a pantalla completa, sin 0,3 s de pausa entre las dos, o la de un programa que siempre dibuja toda su ventana. Si además llena el bitrate, se queda pequeña hasta que termine o se detenga. Solo si sus imágenes casi no ocupan se sabe por ellas.
+**Lo que no cabe y sigue** se queda pequeño hasta que termina, salvo por un intento cada tanto. No hay otra forma de saber si algo cabe entero, y lo que dice Windows puede engañar. Por eso equivocarse cuesta poco y no se repite:
+
+- **Un intento a los 30 s** de haberse achicado, aunque parezca que sigue lo mismo. Si las imágenes no son demasiado durante 1 s, cabía y se queda entero. Si lo son, vuelve a achicarse al cabo de 1 s, sin esperar los 10 de arriba, y el siguiente intento es a los 30 s; después a los 60, 120 y 240, y ya siempre a los 240.
+- **También es un intento la vuelta porque cambia menos de la pantalla.** Si resulta que tampoco cabía, hasta pasados 30 s solo que nada se mueva vuelve al tamaño entero.
+- **Vuelve antes de esos 60, 120 o 240 s**, a los 30, si cambia menos de la pantalla que todo lo que se sabe que no cabe. Es para que una película que sí cabe no pague por la que había antes.
+- **Si después de volver cambia al menos el doble** de la pantalla, no es un error sino otro movimiento, y vale la regla de los 10 s. Es el caso de una página con una animación que se desplaza de a ratos.
+- **Que nada se mueva durante 0,3 s** borra la cuenta.
+
+Varias películas con ruido, cada una en un sitio de la página, con su propio ritmo y todas a la vez. Codificadores reales, una ejecución de cada caso, de 60 s las dos primeras y de 26 s las otras. "Mientras son pequeñas" es lo que saldría sin ningún intento:
+
+| | Imágenes por segundo | Mientras son pequeñas | Se achica | Intento | Mayor hueco entre dos imágenes: con el intento, sin él |
+|---|---|---|---|---|---|
+| 2 de 900 × 600 a 15 por segundo, 1 Mbps, hardware | 29,1 | 30,0 | a los 0,43 s | de 30,47 a 31,73 s | **961** y 43 ms |
+| 9 de 600 × 340 a 10 por segundo, 1 Mbps, hardware | 58,4 | 60,4 | a los 0,72 s | de 30,73 a 31,79 s | **875** y 127 ms |
+| 4 de 900 × 500 a 15 por segundo, 2,5 Mbps, hardware | 50,2 | 50,3 | a los 0,42 s | ninguno en 26 s | 88 ms |
+| Las mismas, software | 60,0 | 60,0 | a los 0,65 s | ninguno en 26 s | 34 ms |
+| 2 de 900 × 600 a 15 por segundo, 1 Mbps, software | 30,0 | 30,0 | a los 1,10 s | ninguno en 26 s | 42 ms |
+
+Hasta `be17296` se comparaba lo que juntaba cada imagen. Las pequeñas salen más seguido y juntan menos, así que varias cosas en sitios distintos parecían terminar: con películas parecidas, las de los dos primeros casos iban y venían cada 10 s (6,7 y 4,6 imágenes por segundo) y las del tercero y el cuarto no se achicaban nunca (13,3 y 12,9).
+
+**Lo que cuesta un intento que falla**: entre 1,1 y 1,3 s con pocas imágenes a 1 Mbps, y en medio un hueco de hasta 1 s. A 2,5 Mbps solo se vio uno, de cuatro películas y antes de la última corrección: 1,1 s, con un hueco de 577 ms. En la prueba con casos al azar, con una conexión simulada, nunca pasa de 2 s a 2,5 Mbps ni de 3 a 1.
+
+Con la regla de ahora se repitieron también, una vez cada uno:
+
+- La película con grano después del texto, a 2,5 Mbps: el tamaño entero vuelve a los 0,33 s con el grano suave, y con el fuerte a los 0,37 por hardware y 0,33 por software. Siguen saliendo 30 imágenes por segundo.
+- El texto que se desplaza, sin cambios: a 2,5 Mbps, por hardware, 12,3 imágenes por segundo y 167 / 210 ms (el caso malo de los dos de arriba), y por software 13,0 y 156 / 191; a 1 Mbps, 6,5 y 274 / 465, y 8,7 y 215 / 311.
+
+**Lo que no hace bien:**
+
+- **Lo que cabe puede quedarse pequeño hasta unos 30 s** si cambia tanto de la pantalla como lo que había antes y no hay 0,3 s de pausa entre los dos: una película a pantalla completa después de algo a pantalla completa, o un programa que siempre dibuja toda su ventana. Vuelve antes si sus imágenes casi no ocupan.
+- **Una página en Edge con dos animaciones lejos una de otra es uno de esos casos.** Cuando las dos cambian en el mismo cuadro, Edge (Chromium) le dice a Windows un solo rectángulo alrededor de ambas. Con una película de 960 × 540 y un círculo de carga de 160 × 160 en la esquina opuesta, la mitad de las capturas dicen que cambió el 72 % de la pantalla o más, y no el 27 % que suman los dos: casi lo mismo que la página entera al desplazarse, el 74 %. Con un dibujo a 30 por segundo en lugar del círculo pasa pocas veces, porque cada uno suele cambiar en su propio cuadro. Mirado una sola vez.
+- **Lo que no cabía y empieza a caber sin cambiar de sitio**, después de varios intentos fallidos, puede tardar hasta 4 minutos en verse entero.
+- **Si el codificador ahorra** en la imagen que sigue a cada una grande, un intento puede durar más de esos 2 s. Con la conexión simulada pasó en 37 de 800 casos al azar: la mitad de esos duró más de 4 s, y el más largo, 34. Con los codificadores reales no se vio.
 
 **Lo que se midió antes de hacerlo**, una sola ejecución de cada caso, sirvió para elegir los tamaños:
 

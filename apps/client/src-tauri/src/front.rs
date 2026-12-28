@@ -90,6 +90,8 @@ fn open_notice(app: &AppHandle, texts: &Texts, data: &Path, door: &Door) -> taur
         .inner_size(width.into(), height.into())
         .background_color(Color(0x96, 0x43, 0xab, 0xff))
         .decorations(false)
+        // It would leave a border that cannot be seen, within its size.
+        .shadow(false)
         .resizable(false)
         .minimizable(false)
         .maximizable(false)
@@ -99,7 +101,7 @@ fn open_notice(app: &AppHandle, texts: &Texts, data: &Path, door: &Door) -> taur
         .focusable(false)
         .visible(false)
         .build()?;
-    app.manage(Notice::new(&window)?);
+    app.manage(Notice::open(&window, door)?);
     let to_desk = door.clone();
     watch_page(&window, move |_| to_desk.ask(Request::NoticeCrashed))
 }
@@ -218,7 +220,7 @@ impl Front {
 impl Windows for Front {
     fn keep_notice(&self) {
         self.later(|app, door| {
-            let in_sight = match app.try_state::<Notice>() {
+            let in_sight = match app.try_state::<&Notice>() {
                 Some(notice) => notice.keep(),
                 None => Some(false),
             };
@@ -230,7 +232,7 @@ impl Windows for Front {
 
     fn hide_notice(&self) {
         self.later(|app, _| {
-            if let Some(notice) = app.try_state::<Notice>() {
+            if let Some(notice) = app.try_state::<&Notice>() {
                 notice.hide();
             }
         });

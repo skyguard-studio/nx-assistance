@@ -265,18 +265,22 @@ button:disabled {
   pointer-events: none;
 }
 
-/* A long name is cut here, and never pushes the button out. */
+/* A long name is cut here, and never pushes the button out. It goes on a line
+   of its own if the rest does not fit beside it. */
 #who {
   flex: 1;
   min-width: 0;
   align-self: stretch;
   display: flex;
-  align-items: center;
-  cursor: move;
-  touch-action: none;
+  flex-wrap: wrap;
+  align-content: center;
+  column-gap: 0.25em;
+  line-height: 1.35;
 }
 
 #who .name {
+  /* With room for the dots that may follow it. */
+  max-width: calc(100% - 1.25em);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -284,23 +288,24 @@ button:disabled {
 }
 
 #who .rest {
-  flex: none;
-  white-space: pre;
+  white-space: nowrap;
 }
 
+#who .dots {
+  margin-left: -0.25em;
+}
+
+/* With the 8 pixels on each side, what `notice.rs` takes for the button. */
 .notice button {
   flex: none;
-  min-height: 36px;
-  padding: 0 12px;
+  width: 88px;
+  min-height: 38px;
+  padding: 0;
   border-color: var(--on-brand);
   border-radius: 8px;
   background: var(--on-brand);
   color: var(--stop);
   font-size: 14px;
-}
-
-.notice button:hover {
-  color: var(--stop-dark);
 }
 
 .notice button:disabled {

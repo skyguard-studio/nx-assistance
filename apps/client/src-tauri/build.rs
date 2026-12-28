@@ -7,8 +7,6 @@ const COMMANDS: &[&str] = &[
     "reject",
     "finish",
     "watch_notice",
-    "grab_notice",
-    "drag_notice",
 ];
 
 fn main() {

@@ -3,11 +3,9 @@
 
 use tauri::State;
 use tauri::ipc::Channel;
-use tracing::warn;
 
 use crate::desk::{Page, Request};
 use crate::front::Door;
-use crate::notice::Notice;
 use crate::page::{NoticeEvent, PageEvent};
 
 fn page<E: serde::Serialize + Send + Sync + 'static>(events: Channel<E>) -> Page<E> {
@@ -51,20 +49,4 @@ pub fn finish(door: State<'_, Door>) {
 #[tauri::command]
 pub fn watch_notice(events: Channel<Option<NoticeEvent>>, door: State<'_, Door>) {
     door.ask(Request::WatchNotice(page(events)));
-}
-
-#[tauri::command]
-pub fn grab_notice(notice: State<'_, Notice>) {
-    moved(notice.grab());
-}
-
-#[tauri::command]
-pub fn drag_notice(notice: State<'_, Notice>) {
-    moved(notice.drag());
-}
-
-fn moved(result: windows::core::Result<()>) {
-    if let Err(error) = result {
-        warn!(%error, "the notice does not move");
-    }
 }

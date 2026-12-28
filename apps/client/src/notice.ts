@@ -15,32 +15,27 @@ finish.addEventListener("click", () => {
   void invoke("finish");
 });
 
-// What the technician types must never press the button, so nothing here
-// listens to the keyboard. With it, the person finishes from the main window.
+// It has no focus and does not hear the mouse, which `notice.rs` attends to. If
+// it ever had it, what the technician types must not press the button.
 addEventListener("keydown", (event) => event.preventDefault(), { capture: true });
-addEventListener("mousedown", (event) => event.preventDefault());
-
-// The Rust side moves it, always within the screen.
-who.addEventListener("pointerdown", (event) => {
-  if (event.button !== 0) return;
-  who.setPointerCapture(event.pointerId);
-  void invoke("grab_notice");
-});
-who.addEventListener("pointermove", (event) => {
-  if (who.hasPointerCapture(event.pointerId)) void invoke("drag_notice");
-});
 
 const events = new Channel<NoticeEvent | null>();
 events.onmessage = (session) => {
   finish.disabled = !session || session.finishing;
   if (!session) return who.replaceChildren();
   const text = session.connected ? es.active.connected : es.active.connecting;
-  // Only the name is cut if there is no room.
   const parts = session.finishing
     ? [es.active.finishing]
     : withName(text, session.technician.trim() || null);
+  // Only the name is cut if there is no room, so each part goes apart.
   who.replaceChildren(
-    ...parts.map((part) => (typeof part === "string" ? element("span", "rest", part) : part)),
+    ...parts
+      .filter((part) => part !== "")
+      .map((part) =>
+        typeof part === "string"
+          ? element("span", part === "…" ? "rest dots" : "rest", part.trim())
+          : part,
+      ),
   );
 };
 void invoke("watch_notice", { events });

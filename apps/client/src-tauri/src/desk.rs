@@ -27,9 +27,10 @@ use crate::page::{NoticeEvent, PageEvent, Reason};
 const LOOK: Duration = Duration::from_secs(1);
 /// Between two looks at the notice, or at whether the code has expired.
 const BEAT: Duration = Duration::from_millis(500);
-/// Looks without an answer after which the notice is taken for lost: whoever
-/// looks after the windows is stuck. 5 s.
-const UNANSWERED_LOOKS: u32 = 10;
+/// Looks in a row without the notice in sight, after which it cannot be shown:
+/// something covers it everywhere, or whoever looks after the windows is stuck.
+/// 10 s.
+const LOOKS_WITHOUT_NOTICE: u32 = 20;
 /// For the session to end before the app exits without it. The agent takes
 /// 4.5 s at most.
 pub const EXIT_WITHIN: Duration = Duration::from_secs(6);
@@ -53,7 +54,8 @@ pub enum Request {
         request: u32,
     },
     Finish,
-    /// The answer to `Windows::keep_notice`: whether it is whole and in sight.
+    /// The answer to `Windows::keep_notice`: whether it is whole and in sight,
+    /// or cannot be.
     Notice {
         in_sight: bool,
     },
@@ -66,7 +68,7 @@ pub enum Request {
 /// The windows, as seen from here. Nothing waits for them.
 pub trait Windows: Send {
     /// Puts the notice in sight, or back there if something hid it. The answer
-    /// is `Request::Notice`.
+    /// is `Request::Notice`, or none if it is not in sight but may be later.
     fn keep_notice(&self);
     fn hide_notice(&self);
     /// Somebody waits for the person: the main window has to be seen.
@@ -171,8 +173,8 @@ struct Session {
     connected: bool,
     /// Why it is finished from here.
     cause: Reason,
-    /// Looks at the notice that nobody has answered yet.
-    unanswered: u32,
+    /// Looks in a row without the notice in sight.
+    unseen: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -240,7 +242,7 @@ impl<W: Windows, U: Fn() -> Duration> Desk<W, U> {
                     stage: Stage::Accepted,
                     connected: true,
                     cause: Reason::Security,
-                    unanswered: 0,
+                    unseen: 0,
                 });
                 return self.finish(Reason::Security);
             }
@@ -352,7 +354,7 @@ impl<W: Windows, U: Fn() -> Duration> Desk<W, U> {
             stage: Stage::Opening { request },
             connected: false,
             cause: Reason::ClientFinished,
-            unanswered: 0,
+            unseen: 0,
         };
         self.open_session(session);
     }
@@ -370,7 +372,7 @@ impl<W: Windows, U: Fn() -> Duration> Desk<W, U> {
         if self.notice.is_none() {
             return;
         }
-        session.unanswered = 0;
+        session.unseen = 0;
         if let Stage::Opening { request } = session.stage {
             session.stage = Stage::Accepted;
             let permissions = Permissions {
@@ -422,12 +424,11 @@ impl<W: Windows, U: Fn() -> Duration> Desk<W, U> {
             self.tell();
         }
         if let State::Session(session) = &mut self.state {
-            session.unanswered += 1;
-            // While opening, its page may be what does not come.
-            let lost = session.unanswered > UNANSWERED_LOOKS;
+            session.unseen += 1;
+            let lost = session.unseen > LOOKS_WITHOUT_NOTICE;
             self.windows.keep_notice();
             if lost {
-                warn!("the notice does not answer");
+                warn!("the notice is not in sight");
                 self.finish(Reason::NoticeUnavailable);
             }
         }

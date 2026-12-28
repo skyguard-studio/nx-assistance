@@ -469,7 +469,7 @@ async fn the_agent_does_not_hear_accept_without_a_notice() {
         desk.windows.answers.store(case != 1, SeqCst);
         desk.request(1).await;
         desk.accept(1).await;
-        sleep(Duration::from_secs(6)).await;
+        sleep(Duration::from_secs(11)).await;
         settle().await;
         assert_eq!(desk.command(), Some(AgentCommand::Reject { request: 1 }));
         assert_eq!(desk.shows(), PageEvent::Finishing);
@@ -488,7 +488,7 @@ async fn a_session_that_loses_its_notice_is_finished() {
             1 => desk.windows.answers.store(false, SeqCst),
             _ => desk.ask(Request::NoticeCrashed).await,
         }
-        sleep(Duration::from_secs(6)).await;
+        sleep(Duration::from_secs(11)).await;
         settle().await;
         assert_eq!(desk.command(), Some(AgentCommand::Finish), "case {case}");
         assert_eq!(desk.command(), None, "once is enough");
@@ -496,6 +496,20 @@ async fn a_session_that_loses_its_notice_is_finished() {
             .await;
         assert_eq!(desk.shows(), ended(Reason::NoticeUnavailable));
     }
+}
+
+/// Something covers it for a while, and then lets go.
+#[tokio::test(start_paused = true)]
+async fn a_notice_that_comes_back_in_time_ends_nothing() {
+    let mut desk = Desk::session().await;
+    for _ in 0..3 {
+        desk.windows.answers.store(false, SeqCst);
+        sleep(Duration::from_secs(9)).await;
+        desk.windows.answers.store(true, SeqCst);
+        sleep(BEAT * 2).await;
+    }
+    settle().await;
+    assert_eq!(desk.command(), None);
 }
 
 #[tokio::test(start_paused = true)]

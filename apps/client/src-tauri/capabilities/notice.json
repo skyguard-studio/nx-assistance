@@ -1,12 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "notice",
-  "description": "The notice of a session can only finish it and be moved.",
+  "description": "The notice of a session can only finish it.",
   "windows": ["notice"],
   "permissions": [
     "allow-watch-notice",
-    "allow-grab-notice",
-    "allow-drag-notice",
     "allow-finish"
   ]
 }

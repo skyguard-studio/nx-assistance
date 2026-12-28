@@ -75,8 +75,6 @@ fn show(texts: &Texts, data: &DataFolder, crashed: &Crashed) -> tauri::Result<()
             commands::reject,
             commands::finish,
             commands::watch_notice,
-            commands::grab_notice,
-            commands::drag_notice,
         ])
         .on_window_event(front::on_window_event)
         .build(tauri::generate_context!())?;

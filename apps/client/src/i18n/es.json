@@ -1,0 +1,54 @@
+{
+  "title": "NX Assistance",
+  "brand": "NX Computer",
+  "testBuild": "Versión de prueba: no usar con clientes",
+  "someone": "Un técnico",
+  "code": {
+    "title": "Dictá este código a tu técnico",
+    "preparing": "Preparando el código…",
+    "expires": "Vence en {tiempo}",
+    "expired": "El código venció.",
+    "invalidated": "Este código ya no sirve: alguien lo escribió mal tres veces.",
+    "warning": "Nunca lo compartas con alguien que te llamó sin que lo pidieras.",
+    "noServer": "Esta versión no tiene un servidor configurado.",
+    "new": "Nuevo código"
+  },
+  "consent": {
+    "title": "{nombre} quiere conectarse a tu PC",
+    "unverified": "Nadie verificó este nombre. Aceptá solo si es la persona a la que le dictaste el código.",
+    "allows": "Qué le permitís",
+    "view": "Ver mi pantalla",
+    "control": "Controlar mouse y teclado",
+    "accept": "Aceptar",
+    "reject": "Rechazar"
+  },
+  "active": {
+    "connecting": "Conectando con {nombre}…",
+    "connected": "{nombre} está conectado",
+    "viewOnly": "Ve tu pantalla. No puede usar tu mouse ni tu teclado.",
+    "control": "Ve tu pantalla y puede usar tu mouse y tu teclado.",
+    "finish": "Finalizar",
+    "finishing": "Finalizando…"
+  },
+  "ended": {
+    "back": "Volver",
+    "reason": {
+      "clientFinished": "Finalizaste la sesión.",
+      "technicianFinished": "El técnico finalizó la sesión.",
+      "timedOut": "Nadie respondió a tiempo y la conexión se rechazó.",
+      "connectionLost": "Se perdió la conexión con el técnico. Revisá tu internet y pedí un código nuevo.",
+      "security": "Cerramos la conexión porque no pudimos comprobar que fuera segura. Hablá por teléfono con tu técnico antes de volver a intentarlo.",
+      "screenUnavailable": "No se pudo mostrar la pantalla de esta PC.",
+      "inputUnavailable": "No se pudieron usar el mouse y el teclado de esta PC. Cerrá NX Assistance y volvé a abrirlo.",
+      "noticeUnavailable": "Cerramos la conexión porque no se pudo mostrar el aviso de que alguien está conectado.",
+      "broken": "NX Assistance tuvo un problema. Cerralo y volvé a abrirlo."
+    }
+  },
+  "offline": {
+    "title": "No hay conexión con el servicio. Seguimos intentando."
+  },
+  "native": {
+    "noWebview": "A esta PC le falta un componente de Windows que NX Assistance necesita: Microsoft Edge WebView2.\n\nDescargalo de Microsoft, instalalo y volvé a abrir NX Assistance:\nhttps://go.microsoft.com/fwlink/p/?LinkId=2124703\n\nSi no sabés cómo hacerlo, llamá a tu técnico.",
+    "crashed": "NX Assistance tuvo un problema y se cerró. Volvé a abrirlo."
+  }
+}

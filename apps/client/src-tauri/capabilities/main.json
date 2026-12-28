@@ -1,0 +1,14 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "What the person does in the main window.",
+  "windows": ["main"],
+  "permissions": [
+    "allow-watch",
+    "allow-new-code",
+    "allow-go-back",
+    "allow-accept",
+    "allow-reject",
+    "allow-finish"
+  ]
+}

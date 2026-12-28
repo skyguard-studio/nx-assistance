@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "apps/client/src-tauri",
     "apps/technician/src-tauri",
     "crates/agent",
     "crates/input",

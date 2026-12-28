@@ -2373,6 +2373,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "nx-client"
+version = "0.1.0"
+dependencies = [
+ "nx-agent",
+ "nx-input",
+ "nx-media",
+ "nx-protocol",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "webview2-com",
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "nx-input"
 version = "0.1.0"
 dependencies = [

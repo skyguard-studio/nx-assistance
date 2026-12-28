@@ -1,0 +1,317 @@
+:root {
+  /* The brand of NX Computer. */
+  --brand: #9643ab;
+  --on-brand: #ffffff;
+  --text: #141217;
+  --text-soft: #5e5966;
+  --background: #f2f1f5;
+  --surface: #ffffff;
+  --line: rgb(20 18 23 / 0.08);
+  --stop: #b3261e;
+  --connected: #1d6b35;
+  --warning: #8a5200;
+  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+
+  --brand-dark: color-mix(in srgb, var(--brand), black 18%);
+  --stop-dark: color-mix(in srgb, var(--stop), black 18%);
+  --round: 0.75rem;
+
+  color-scheme: light;
+  font-family: var(--font);
+  color: var(--text);
+  background: var(--background);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+}
+
+/* Everything is in rem, so that a larger text of Windows makes it all grow. */
+.main {
+  min-height: 100vh;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  font-size: 1.25rem;
+  line-height: 1.45;
+}
+
+header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  padding: 0.875rem 2rem;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  font-size: 1rem;
+}
+
+header img {
+  height: 2.25rem;
+}
+
+#brand {
+  line-height: 1.2;
+}
+
+#brand strong {
+  display: block;
+  font-size: 1.25rem;
+}
+
+#brand span {
+  color: var(--text-soft);
+}
+
+#test-build {
+  margin-left: auto;
+  color: var(--warning);
+  font-weight: 600;
+}
+
+main {
+  padding: 2rem;
+  display: grid;
+  container-type: inline-size;
+}
+
+section {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 1.5rem;
+}
+
+h1 {
+  max-width: 32em;
+  font-size: 1.75rem;
+  font-weight: 600;
+  line-height: 1.3;
+  text-wrap: balance;
+}
+
+.name {
+  overflow-wrap: anywhere;
+}
+
+/* The code: as large as fits, to be read aloud on the phone. */
+.digits {
+  align-self: stretch;
+  /* Always on one line, in the order in which it is dictated: the size follows
+     the width of the window, and not that of the rest of the text. */
+  display: flex;
+  justify-content: center;
+  gap: 0.5em;
+  padding: 0.3em 0.2em;
+  border: 1px solid var(--line);
+  border-radius: 1.25rem;
+  background: var(--surface);
+  color: var(--brand);
+  font-size: min(12.4cqi, 7rem);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+
+.spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.row {
+  align-self: stretch;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+}
+
+.countdown {
+  font-variant-numeric: tabular-nums;
+}
+
+.warning {
+  color: var(--warning);
+  font-weight: 600;
+}
+
+/* Not in small print: it is what protects the person. */
+.unverified {
+  padding-left: 1rem;
+  border-left: 0.25rem solid var(--warning);
+  max-width: 34em;
+}
+
+fieldset {
+  align-self: stretch;
+  display: grid;
+  gap: 0.25rem;
+  padding: 0;
+  border: 0;
+}
+
+legend {
+  padding: 0;
+  margin-bottom: 0.25rem;
+  color: var(--text-soft);
+}
+
+label {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.375rem 0;
+}
+
+input[type="checkbox"] {
+  flex: none;
+  width: 1.5rem;
+  height: 1.5rem;
+  accent-color: var(--brand);
+}
+
+input[aria-disabled="true"] {
+  accent-color: var(--text-soft);
+}
+
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.connected h1 {
+  color: var(--connected);
+}
+
+button {
+  min-height: 3.25rem;
+  padding: 0.5rem 1.75rem;
+  border: 2px solid var(--brand);
+  border-radius: var(--round);
+  background: var(--surface);
+  color: var(--brand);
+  font: 600 1.25rem/1.3 var(--font);
+  cursor: pointer;
+}
+
+button:hover {
+  color: var(--brand-dark);
+  border-color: var(--brand-dark);
+}
+
+.primary {
+  background: var(--brand);
+  color: var(--on-brand);
+}
+
+.primary:hover {
+  background: var(--brand-dark);
+  color: var(--on-brand);
+}
+
+.stop {
+  border-color: var(--stop);
+  background: var(--stop);
+  color: var(--on-brand);
+}
+
+.stop:hover {
+  border-color: var(--stop-dark);
+  background: var(--stop-dark);
+  color: var(--on-brand);
+}
+
+button:disabled {
+  border-color: transparent;
+  background: #dcd9e1;
+  color: var(--text-soft);
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 3px solid var(--text);
+  outline-offset: 3px;
+}
+
+/* The notice: 320 x 56 of its own, whatever the size of the text. */
+.notice {
+  height: 100vh;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 8px 0 12px;
+  overflow: hidden;
+  border: 1px solid var(--brand-dark);
+  background: var(--brand);
+  color: var(--on-brand);
+  font-size: 14px;
+  user-select: none;
+}
+
+.notice .mark {
+  flex: none;
+  width: 22px;
+  height: 25px;
+  background: var(--on-brand);
+  mask: url("./logo.svg") center / contain no-repeat;
+  pointer-events: none;
+}
+
+/* A long name is cut here, and never pushes the button out. */
+#who {
+  flex: 1;
+  min-width: 0;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  cursor: move;
+  touch-action: none;
+}
+
+#who .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+#who .rest {
+  flex: none;
+  white-space: pre;
+}
+
+.notice button {
+  flex: none;
+  min-height: 36px;
+  padding: 0 12px;
+  border-color: var(--on-brand);
+  border-radius: 8px;
+  background: var(--on-brand);
+  color: var(--stop);
+  font-size: 14px;
+}
+
+.notice button:hover {
+  color: var(--stop-dark);
+}
+
+.notice button:disabled {
+  color: var(--text-soft);
+}
+
+@media (forced-colors: active) {
+  .notice .mark {
+    background: CanvasText;
+  }
+  button:disabled {
+    border-color: GrayText;
+  }
+}

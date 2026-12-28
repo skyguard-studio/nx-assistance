@@ -1,0 +1,35 @@
+[package]
+name = "nx-client"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+nx-agent = { path = "../../../crates/agent" }
+nx-input = { path = "../../../crates/input" }
+nx-media = { path = "../../../crates/media" }
+nx-protocol = { path = "../../../crates/protocol" }
+serde.workspace = true
+serde_json.workspace = true
+tauri.workspace = true
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+# The same as Tauri uses, for what it does not tell: that a page has crashed.
+webview2-com = "0.39"
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

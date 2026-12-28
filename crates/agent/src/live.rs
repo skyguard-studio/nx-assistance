@@ -9,6 +9,7 @@ use futures_util::FutureExt;
 use nx_protocol::{
     Answer, ControlMessage, EndReason, FromServer, IceServer, Permissions, decode_channel, encode,
 };
+use nx_signal::Signal;
 use nx_transport::{Channel, Ending, HostEvent, HostPeer, TransportError};
 use nx_trust::{Kind, SecureChannel};
 use tokio::task::yield_now;
@@ -18,7 +19,6 @@ use tracing::{info, warn};
 use crate::hands::{Grip, GripNews, Hands};
 use crate::limits::*;
 use crate::session::{App, Request};
-use crate::signal::Signal;
 use crate::turns::Turns;
 use crate::video::Video;
 use crate::{AgentEvent, Net, VideoSource};

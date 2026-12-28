@@ -24,14 +24,12 @@
 //! applications must use [`log_filter`].
 
 mod board;
-mod connect;
 mod director;
 mod hands;
 mod limits;
 mod live;
 mod screen;
 mod session;
-mod signal;
 mod turns;
 mod video;
 
@@ -40,14 +38,15 @@ use std::sync::Arc;
 
 use nx_input::InputSink;
 use nx_protocol::EndReason;
+use nx_signal::Server;
 #[cfg(feature = "test-net")]
 use nx_transport::TestNet;
 use tokio::sync::mpsc;
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::filter::Targets;
 
-pub use connect::{AddressError, ServerAddress};
 pub use nx_protocol::Permissions;
+pub use nx_signal::{AddressError, ServerAddress};
 pub use screen::{Screen, Timer};
 #[cfg(feature = "test-net")]
 pub use video::Video;
@@ -147,6 +146,15 @@ struct Net {
     simulated: Option<TestNet>,
 }
 
+impl Net {
+    fn server(self, address: ServerAddress) -> Server {
+        let server = Server::new(address);
+        #[cfg(feature = "test-net")]
+        let server = server.vouched_by(self.simulated.and_then(|net| net.relay_ca));
+        server
+    }
+}
+
 impl AgentConfig {
     pub fn new(
         server: ServerAddress,
@@ -198,6 +206,7 @@ pub fn log_filter(level: LevelFilter) -> Targets {
     let libraries = level.min(LevelFilter::WARN);
     Targets::new()
         .with_target(env!("CARGO_CRATE_NAME"), level)
+        .with_target("nx_signal", level)
         .with_target("str0m", libraries)
         .with_target("stun", libraries)
         .with_target("turn", libraries)

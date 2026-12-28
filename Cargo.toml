@@ -8,6 +8,7 @@ members = [
     "crates/media",
     "crates/protocol",
     "crates/server",
+    "crates/signal",
     "crates/transport",
     "crates/trust",
     "tools/latency-probe",

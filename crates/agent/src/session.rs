@@ -3,17 +3,16 @@
 use std::sync::Arc;
 
 use nx_protocol::{EndReason, FromServer, IceServer, Permissions};
+use nx_signal::{Pauses, Server, Signal, SignalError};
 use nx_trust::{AccessCode, CodeError, CodeGuard, Handshake, Kind, Role, SecureChannel};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep, sleep_until};
 use tracing::{info, warn};
 
-use crate::connect::SignalError;
 use crate::hands::Hands;
 use crate::limits::*;
 use crate::live;
-use crate::signal::{Pauses, Server, Signal};
-use crate::{AgentCommand, AgentConfig, AgentEvent, VideoSource};
+use crate::{AgentCommand, AgentConfig, AgentEvent, Net, VideoSource};
 
 pub(crate) async fn run(
     cfg: AgentConfig,
@@ -21,10 +20,8 @@ pub(crate) async fn run(
     events: mpsc::Sender<AgentEvent>,
 ) {
     let agent = Agent {
-        server: Server {
-            address: cfg.server,
-            net: cfg.net,
-        },
+        server: cfg.net.server(cfg.server),
+        net: cfg.net,
         video: cfg.video,
         hands: Hands::new(cfg.input),
         app: App { commands, events },
@@ -81,6 +78,7 @@ impl App {
 
 struct Agent {
     server: Server,
+    net: Net,
     video: Arc<dyn VideoSource>,
     hands: Hands,
     app: App,
@@ -166,7 +164,7 @@ impl Agent {
         let mut wait = recovering;
         loop {
             if wait {
-                let pause = self.pauses.next();
+                let pause = self.pauses.take();
                 tokio::select! {
                     () = sleep(pause) => {}
                     asked = asked_for_code(&mut self.app) => asked?,
@@ -289,7 +287,7 @@ impl Agent {
                     &mut self.app,
                     self.video.clone(),
                     &mut self.hands,
-                    self.server.net,
+                    self.net,
                     signal,
                     request,
                     permissions,

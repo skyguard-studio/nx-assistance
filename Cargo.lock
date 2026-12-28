@@ -2355,10 +2355,10 @@ dependencies = [
  "nx-media",
  "nx-protocol",
  "nx-server",
+ "nx-signal",
  "nx-transport",
  "nx-trust",
  "rcgen",
- "rustls-platform-verifier",
  "serde",
  "str0m",
  "tokio",
@@ -2440,6 +2440,19 @@ dependencies = [
  "tracing-log",
  "tracing-subscriber",
  "tungstenite",
+]
+
+[[package]]
+name = "nx-signal"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "nx-protocol",
+ "rustls-platform-verifier",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "tracing",
 ]
 
 [[package]]

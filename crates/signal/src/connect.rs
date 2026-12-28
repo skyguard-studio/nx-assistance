@@ -19,8 +19,8 @@ use tokio_tungstenite::tungstenite::http::Uri;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{WebSocketStream, client_async_with_config};
 
-use crate::Net;
 use crate::limits::CONNECT_WITHIN;
+use crate::line::Server;
 
 /// The address of the server: `wss://host/path`, or `ws://` only for
 /// `127.0.0.1`, to try things out.
@@ -87,9 +87,9 @@ impl ServerAddress {
     }
 }
 
-/// Why there is no connection to the server. It is only for the logs.
+/// Why there is no connection to the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SignalError {
+pub enum SignalError {
     Unreachable,
     /// It has no valid certificate for its name.
     Untrusted,
@@ -114,7 +114,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Stream for S {}
 
 pub(crate) type Socket = WebSocketStream<Box<dyn Stream>>;
 
-pub(crate) async fn connect(address: &ServerAddress, net: Net) -> Result<Socket, SignalError> {
+pub(crate) async fn connect(server: &Server) -> Result<Socket, SignalError> {
+    let address = &server.address;
     let connect = async {
         let host = address.host.trim_matches(['[', ']']);
         let tcp = TcpStream::connect((host, address.port))
@@ -122,7 +123,7 @@ pub(crate) async fn connect(address: &ServerAddress, net: Net) -> Result<Socket,
             .map_err(|_| SignalError::Unreachable)?;
         let _ = tcp.set_nodelay(true);
         let stream: Box<dyn Stream> = if address.secure {
-            Box::new(encrypt(tcp, host, net).await?)
+            Box::new(encrypt(tcp, host, server).await?)
         } else {
             Box::new(tcp)
         };
@@ -144,10 +145,10 @@ pub(crate) async fn connect(address: &ServerAddress, net: Net) -> Result<Socket,
 async fn encrypt(
     tcp: TcpStream,
     host: &str,
-    net: Net,
+    server: &Server,
 ) -> Result<TlsStream<TcpStream>, SignalError> {
     let name = ServerName::try_from(host.to_owned()).map_err(|_| SignalError::Untrusted)?;
-    let config = tls_config(net).map_err(|_| SignalError::Untrusted)?;
+    let config = tls_config(server).map_err(|_| SignalError::Untrusted)?;
     let connector = TlsConnector::from(Arc::new(config));
 
     // Windows may look on the Internet whether the certificate is still valid,
@@ -174,13 +175,13 @@ async fn encrypt(
 }
 
 /// The same as for the relays, in `nx-transport`.
-fn tls_config(net: Net) -> Result<ClientConfig, rustls::Error> {
+fn tls_config(server: &Server) -> Result<ClientConfig, rustls::Error> {
     // The reason to deprecate it is that a recording could be deciphered by the
     // quantum computers of the future. The server already sees all that goes
     // through here.
     #[expect(deprecated, reason = "only lacks post-quantum algorithms")]
     let provider = Arc::new(ring::default_provider());
-    let verifier = verifier(net, provider.clone())?;
+    let verifier = verifier(server, provider.clone())?;
     Ok(ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
         // Its name is about replacing the default one, which needs a list of
@@ -191,13 +192,13 @@ fn tls_config(net: Net) -> Result<ClientConfig, rustls::Error> {
 }
 
 #[cfg(not(feature = "test-net"))]
-fn verifier(Net {}: Net, provider: Arc<CryptoProvider>) -> Result<Verifier, rustls::Error> {
+fn verifier(_: &Server, provider: Arc<CryptoProvider>) -> Result<Verifier, rustls::Error> {
     Verifier::new(provider)
 }
 
 #[cfg(feature = "test-net")]
-fn verifier(net: Net, provider: Arc<CryptoProvider>) -> Result<Verifier, rustls::Error> {
-    match net.simulated.and_then(|net| net.relay_ca) {
+fn verifier(server: &Server, provider: Arc<CryptoProvider>) -> Result<Verifier, rustls::Error> {
+    match server.authority {
         Some(authority) => Verifier::new_with_extra_roots([authority.into()], provider),
         None => Verifier::new(provider),
     }

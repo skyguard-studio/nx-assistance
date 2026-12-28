@@ -1,33 +1,53 @@
-//! The line to the server: it registers this PC, comes back after a cut, and
-//! carries messages. It does not look inside them.
+//! The line to the server: it asks for a place, comes back to it after a cut,
+//! and carries messages. It does not look inside them.
 
 use std::fmt;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use nx_protocol::{ErrorCode, FromServer, PROTOCOL_VERSION, ToServer, decode_signal, encode};
+use nx_protocol::{
+    ErrorCode, FromServer, IceServer, PROTOCOL_VERSION, ToServer, decode_signal, encode,
+};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep, timeout, timeout_at};
 use tokio_tungstenite::tungstenite::Message;
 use tracing::info;
 
-use crate::Net;
 use crate::connect::{ServerAddress, SignalError, Socket, connect};
 use crate::limits::*;
 
-/// The way to the server.
+/// Where the server is, and who vouches for it.
 #[derive(Clone)]
-pub(crate) struct Server {
-    pub address: ServerAddress,
-    pub net: Net,
+pub struct Server {
+    pub(crate) address: ServerAddress,
+    #[cfg(feature = "test-net")]
+    pub(crate) authority: Option<&'static [u8]>,
 }
 
-/// A place in the server, for one code. Dropping it leaves that place, after
+impl Server {
+    pub fn new(address: ServerAddress) -> Self {
+        Self {
+            address,
+            #[cfg(feature = "test-net")]
+            authority: None,
+        }
+    }
+
+    /// Trusts this certificate authority too, in DER.
+    #[cfg(feature = "test-net")]
+    pub fn vouched_by(mut self, authority: Option<&'static [u8]>) -> Self {
+        self.authority = authority;
+        self
+    }
+}
+
+/// A place in the server, for one code: that of the client's PC or that of the
+/// technician's. Dropping it leaves that place, after
 /// sending what was still waiting.
 ///
 /// A task of its own attends to it, so nothing is lost when whoever waits for
 /// the next message stops doing so.
-pub(crate) struct Signal {
+pub struct Signal {
     outgoing: mpsc::Sender<ToServer>,
     incoming: mpsc::Receiver<FromServer>,
 }
@@ -39,25 +59,51 @@ impl fmt::Debug for Signal {
 }
 
 impl Signal {
-    /// Asks for a place. It comes with the id that the server gives.
+    /// Asks for the place of a client's PC. It comes with the id that the
+    /// server gives.
     pub async fn register(server: &Server) -> Result<(Self, String), SignalError> {
-        let mut socket = connect(&server.address, server.net).await?;
         let register = ToServer::HostRegister {
             version: PROTOCOL_VERSION,
         };
-        let (session_id, resume_token) = claim(&mut socket, &register).await?;
+        match Self::ask(server, &register).await? {
+            (signal, Place::Host { session_id }) => Ok((signal, session_id)),
+            _ => Err(SignalError::Unexpected),
+        }
+    }
+
+    /// Asks for the place of the technician beside the client's PC of that id.
+    /// It comes with the relays that the server offers.
+    pub async fn join(
+        server: &Server,
+        token: String,
+        session_id: String,
+    ) -> Result<(Self, Vec<IceServer>), SignalError> {
+        let join = ToServer::TechJoin {
+            version: PROTOCOL_VERSION,
+            token,
+            session_id,
+        };
+        match Self::ask(server, &join).await? {
+            (signal, Place::Technician { ice }) => Ok((signal, ice)),
+            _ => Err(SignalError::Unexpected),
+        }
+    }
+
+    async fn ask(server: &Server, request: &ToServer) -> Result<(Self, Place), SignalError> {
+        let mut socket = connect(server).await?;
+        let (place, resume_token) = claim(&mut socket, request).await?;
         let (outgoing, outgoing_rx) = mpsc::channel(MAX_SIGNAL_QUEUE);
         let (incoming_tx, incoming) = mpsc::channel(MAX_SIGNAL_QUEUE);
         let line = Line {
             server: server.clone(),
-            session_id: session_id.clone(),
+            place: place.clone(),
             resume_token,
             outgoing: outgoing_rx,
             incoming: incoming_tx,
             pauses: Pauses::new(),
         };
         tokio::spawn(line.attend(socket));
-        Ok((Self { outgoing, incoming }, session_id))
+        Ok((Self { outgoing, incoming }, place))
     }
 
     /// Sends a message to whoever is in the room, if anybody. It arrives once
@@ -75,8 +121,14 @@ impl Signal {
 }
 
 /// How long to wait before each attempt to connect.
-pub(crate) struct Pauses {
+pub struct Pauses {
     next: Duration,
+}
+
+impl Default for Pauses {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Pauses {
@@ -84,7 +136,7 @@ impl Pauses {
         Self { next: FIRST_PAUSE }
     }
 
-    pub fn next(&mut self) -> Duration {
+    pub fn take(&mut self) -> Duration {
         let pause = self.next;
         self.next = (pause * 2).min(LONGEST_PAUSE);
         pause
@@ -107,9 +159,28 @@ enum Ending {
     Left,
 }
 
+/// What the server gives, which says whose place it is.
+#[derive(Clone)]
+enum Place {
+    Host { session_id: String },
+    Technician { ice: Vec<IceServer> },
+}
+
+impl Place {
+    /// Whether it could be the same one, after coming back. The relays are given
+    /// anew each time.
+    fn is(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Host { session_id: one }, Self::Host { session_id: other }) => one == other,
+            (Self::Technician { .. }, Self::Technician { .. }) => true,
+            _ => false,
+        }
+    }
+}
+
 struct Line {
     server: Server,
-    session_id: String,
+    place: Place,
     resume_token: String,
     outgoing: mpsc::Receiver<ToServer>,
     incoming: mpsc::Sender<FromServer>,
@@ -167,15 +238,15 @@ impl Line {
     async fn resume(&mut self) -> Option<Socket> {
         let give_up_at = Instant::now() + RESUME_WITHIN;
         loop {
-            let pause = self.pauses.next();
+            let pause = self.pauses.take();
             let attempt = async {
                 sleep(pause).await;
-                let mut socket = connect(&self.server.address, self.server.net).await?;
+                let mut socket = connect(&self.server).await?;
                 let resume = ToServer::Resume {
                     resume_token: self.resume_token.clone(),
                 };
-                let (session_id, resume_token) = claim(&mut socket, &resume).await?;
-                if session_id != self.session_id {
+                let (place, resume_token) = claim(&mut socket, &resume).await?;
+                if !place.is(&self.place) {
                     return Err(SignalError::Unexpected);
                 }
                 Ok((socket, resume_token))
@@ -194,9 +265,9 @@ impl Line {
     }
 }
 
-/// Asks for a place, new or the one before, and returns its id and the token to
-/// come back to it.
-async fn claim(socket: &mut Socket, request: &ToServer) -> Result<(String, String), SignalError> {
+/// Asks for a place, new or the one before, and returns it with the token to come
+/// back to it.
+async fn claim(socket: &mut Socket, request: &ToServer) -> Result<(Place, String), SignalError> {
     write(socket, request)
         .await
         .map_err(|Lost| SignalError::Unreachable)?;
@@ -218,7 +289,8 @@ async fn claim(socket: &mut Socket, request: &ToServer) -> Result<(String, Strin
             resume_token,
             // The agent counts the time of its code itself.
             expires_in_s: _,
-        } => Ok((session_id, resume_token)),
+        } => Ok((Place::Host { session_id }, resume_token)),
+        FromServer::Joined { resume_token, ice } => Ok((Place::Technician { ice }, resume_token)),
         FromServer::Error { code } => Err(SignalError::Refused(code)),
         _ => Err(SignalError::Unexpected),
     }

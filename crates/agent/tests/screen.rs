@@ -221,19 +221,19 @@ async fn the_real_screen_is_shown_until_the_person_finishes() {
         fps: 60,
         bitrate_bps: 0,
     });
-    let likeness: Vec<_> = frames
-        .iter()
-        .map(|frame| {
-            assert!(frame.decodable, "something was lost");
-            let frame = EncodedFrame {
-                annex_b: frame.annex_b.clone(),
-                keyframe: false,
-                captured_at: frame.received_at,
-            };
-            decoder.likeness(&decoder.show(&frame), &original)
+    // Each one needs those before, but only two are compared: without optimizing
+    // each takes 0.1 s, and there may be over 150.
+    let mut shown = frames.iter().map(|frame| {
+        assert!(frame.decodable, "something was lost");
+        decoder.show(&EncodedFrame {
+            annex_b: frame.annex_b.clone(),
+            keyframe: false,
+            captured_at: frame.received_at,
         })
-        .collect();
-    let (first, last) = (likeness[0], *likeness.last().unwrap());
+    });
+    let likeness = |shown| decoder.likeness(&shown, &original);
+    let first = shown.next().map(likeness).unwrap();
+    let last = shown.reduce(|_, next| next).map_or(first, likeness);
     println!(
         "{} images of {size:?}: {first:.0} dB, {last:.0} dB; the last one {last_at:.1?} \
          after connecting, and none in {STILL:?}",

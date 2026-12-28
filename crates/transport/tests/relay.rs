@@ -366,6 +366,22 @@ async fn relays_carry_all_the_video() {
 #[tokio::test]
 async fn a_slow_relay_by_tls_does_not_accumulate_delay() {
     let _turn = turn().await;
+    // On a busy PC one in 50 goes over these limits by itself. Without a limit to
+    // what waits here all of them do: they are 0.7 s and over 2.2 s.
+    for attempt in 1.. {
+        let result = through_a_falling_network().await;
+        let limits = [(50, 500), (100, 2_000)];
+        let within = |(percent, ms)| result.percentile(percent) < Duration::from_millis(ms);
+        let recovers = *result.delays.last().unwrap() < Duration::from_millis(400);
+        if limits.into_iter().all(within) && recovers {
+            break;
+        }
+        assert!(attempt < 3, "it accumulates delay each time");
+    }
+}
+
+/// The images of a while with a relay by TLS that has just got much slower.
+async fn through_a_falling_network() -> Result {
     let relay = Relay::start().await;
     let identity = Identity::of("127.0.0.1");
     let front = TlsFront::start(relay.address, &identity, &[]).await;
@@ -382,11 +398,8 @@ async fn a_slow_relay_by_tls_does_not_accumulate_delay() {
     let result = stream(&mut host, &mut technician, 10_000, time).await;
     result.report("TLS falling to 1 Mbps");
     assert!(result.decoded > 20, "{} decoded", result.decoded);
-    // Without a limit to what waits here, they are 0.7 s and over 2.2 s.
-    assert!(result.percentile(50) < Duration::from_millis(500));
-    assert!(result.percentile(100) < Duration::from_secs(2));
-    assert!(*result.delays.last().unwrap() < Duration::from_millis(400));
     host.close().await;
+    result
 }
 
 /// All that a relay can say wrong without breaking the stream.

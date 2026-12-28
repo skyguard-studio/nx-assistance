@@ -40,7 +40,7 @@ En tu PC, en la carpeta del proyecto. Cambiá `usuario` por el que te dio el pro
 scp -r deploy dist\nx-server dist\SHA256SUMS.txt usuario@nx.midominio.com:
 ```
 
-Después entrá al servidor. **Todos los comandos que siguen, hasta el paso 8, se escriben ahí:**
+La primera vez pregunta si confiás en ese servidor: escribí `yes`. Después entrá. **Todos los comandos que siguen, hasta el paso 8, se escriben ahí:**
 
 ```powershell
 ssh usuario@nx.midominio.com
@@ -79,7 +79,7 @@ sudo apt install -y nginx libnginx-mod-stream coturn certbot
 sudo systemctl stop coturn
 ```
 
-Ahora el cortafuegos. El puerto 22 va primero: es por donde estás conectado, y sin él perdés el acceso.
+Ahora el cortafuegos. El puerto 22 va primero: es por donde estás conectado, y sin él perdés el acceso. Al final pregunta si seguir: escribí `y`.
 
 ```bash
 sudo ufw allow 22/tcp

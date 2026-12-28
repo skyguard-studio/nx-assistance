@@ -59,7 +59,7 @@ Se eligió el primero: Rust, Tauri y WebRTC, sin usar código de RustDesk.
 +--------------------------------------+
 |  NX Assistance                       |
 |                                      |
-|  Dicta este código a tu técnico      |
+|  Dictá este código a tu técnico      |
 |                                      |
 |         4821  9035  1167             |
 |                                      |

@@ -433,7 +433,7 @@ El video usa el 85 % de lo estimado, entre 300 kbps y 20 Mbps. Baja de nivel al 
 
 **Interfaces — Consumes:** `AgentCommand` y `AgentEvent`. **Produces:** `reduce(state: ClientState, event: AgentEvent): ClientState`, con vistas `code | consent | active | ended | offline`.
 
-Textos fijados: "Dicta este código a tu técnico"; "Nunca lo compartas con alguien que te llamó sin que lo pidieras."; "Vence en {tiempo}"; "Nuevo código"; "{nombre} quiere conectarse a tu PC"; "Ver mi pantalla"; "Controlar mouse y teclado"; "Aceptar"; "Rechazar"; "{nombre} está conectado"; "Finalizar".
+Textos fijados: "Dictá este código a tu técnico"; "Nunca lo compartas con alguien que te llamó sin que lo pidieras."; "Vence en {tiempo}"; "Nuevo código"; "{nombre} quiere conectarse a tu PC"; "Ver mi pantalla"; "Controlar mouse y teclado"; "Aceptar"; "Rechazar"; "{nombre} está conectado"; "Finalizar".
 
 - [ ] **Paso 1: Pruebas que fallan:** cada evento lleva a su vista; el consentimiento muestra que el nombre **no está verificado** en esta versión; rechazar vuelve a un código nuevo; ver no se puede desmarcar si se acepta; al terminar se muestra el motivo en español.
 - [ ] **Paso 2:** `npm test --prefix apps/client` → FAIL. Implementar. Repetir → PASS.

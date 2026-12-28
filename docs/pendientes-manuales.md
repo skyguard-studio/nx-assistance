@@ -2,6 +2,66 @@
 
 Comprobaciones que necesitan a una persona. Ninguna está hecha hasta que se marque.
 
+## Primera prueba entre dos PC
+
+Doce pasos, unos 40 minutos, en el orden que ahorra ir y venir. Con esto alcanza para saber si la aplicación sirve; lo que sigue más abajo es para después.
+
+**Lo que hace falta:**
+
+- El servidor andando, con las comprobaciones de [`deploy/README.md`](../deploy/README.md) hechas.
+- **La PC del cliente**: mejor una notebook, con wifi y teclado en español. Copiale solo `nx-client.exe`, de la carpeta `dist`.
+- **Tu PC**: `nx-technician.exe`, de la misma carpeta, y tu clave de técnico.
+- Las dos en la misma red y una al lado de la otra hasta el paso 10. Un teléfono que comparta internet para el 11.
+
+Si algo no pasa como dice, anotá el paso, la hora y lo que se leía en cada pantalla, y seguí con el siguiente.
+
+- [ ] **1. Abrir las dos** (4 min)
+  - **Qué hacer:** abrí `nx-client.exe` en la PC del cliente. Como no está firmado, puede aparecer "Windows protegió su PC": tocá "Más información" y "Ejecutar de todas formas". Abrí `nx-technician.exe` en la tuya, igual, y pegá tu clave.
+  - **Qué tiene que pasar:** la del cliente muestra un código de 12 números en unos segundos. La tuya pide el código del cliente.
+- [ ] **2. Conectar** (3 min)
+  - **Qué hacer:** escribí el código y tocá "Conectar". En la del cliente, tocá "Aceptar". Si Windows pregunta por el firewall en cualquiera de las dos, tocá "Cancelar" y anotalo.
+  - **Qué tiene que pasar:** el cliente ve tu nombre antes de aceptar. En menos de 10 segundos ves su pantalla, nítida, y él ve un aviso con tu nombre y "Finalizar". Abajo de la imagen dice "Directa" o "Por relé", los milisegundos y las imágenes por segundo: anotalos.
+- [ ] **3. Escribir** (3 min)
+  - **Qué hacer:** desde tu PC, abrí el Bloc de notas del cliente y escribí `ñ Ñ á é ü ¿ @ # \ €`. Dejá apretada una letra dos segundos. Seleccioná con Mayús y las flechas, copiá con Ctrl+C y pegá con Ctrl+V. Arrastrá la ventana.
+  - **Qué tiene que pasar:** sale lo mismo que con el teclado de esa PC. El mouse va donde lo llevás, sin sentirse pesado.
+- [ ] **4. Alt+Tab y la tecla Windows** (3 min)
+  - **Qué hacer:** hacé clic en la imagen y apretá Alt+Tab, la tecla Windows y Windows+E. Después hacé clic en otro programa de tu PC y repetilo.
+  - **Qué tiene que pasar:** con la imagen activa actúan solo en la PC del cliente. Con otro programa adelante, solo en la tuya.
+- [ ] **5. Windows+L con una tecla apretada** (3 min)
+  - **Qué hacer:** hacé clic en la imagen, dejá apretada Mayús y apretá Windows+L en tu teclado. Soltá todo, volvé a entrar a tu PC y escribí unas letras: primero en el Bloc de notas del cliente y después en un programa tuyo.
+  - **Qué tiene que pasar:** se bloquea tu PC, no la del cliente. Al volver la sesión sigue, y en los dos lados las letras salen en minúscula: no quedó Mayús apretada.
+- [ ] **6. Una ventana de administrador** (4 min)
+  - **Qué hacer:** en la PC del cliente, abrí otro Bloc de notas con "Ejecutar como administrador". Mirá tu pantalla antes de responder "Sí" en la del cliente. Después, desde la tuya, hacé clic en esa ventana y escribí. Por último, hacé clic en el Bloc de notas común.
+  - **Qué tiene que pasar:** mientras Windows pregunta, leés "Pantalla protegida: el cliente debe responder en su PC". En la ventana de administrador no pasa nada y leés "Esta ventana requiere permisos de administrador". Los dos mensajes se van solos, y en el Bloc de notas común seguís escribiendo.
+- [ ] **7. El aviso, y terminar desde el cliente** (4 min)
+  - **Qué hacer:** con el mouse de la PC del cliente, arrastrá el aviso y tratá de sacarlo de la pantalla. Maximizá otra ventana. Hacé clic en el nombre del aviso y, desde tu PC, seguí escribiendo sin hacer clic en ningún lado. Después tocá "Finalizar" en el aviso.
+  - **Qué tiene que pasar:** el aviso siempre se ve entero y encima de todo, y lo que escribís sigue llegando. Al finalizar, la imagen se va en el momento. El cliente lee "Finalizaste la sesión." y vos "El cliente finalizó la sesión.".
+- [ ] **8. Un corte de 10 segundos** (3 min)
+  - **Qué hacer:** pedí un código nuevo y conectate otra vez. En la PC del cliente, apagá el wifi, contá 10 y prendelo.
+  - **Qué tiene que pasar:** los dos leen "Reintentando…" y vos no ves más la imagen vieja. Vuelve sola, sin que el cliente acepte de nuevo, y podés seguir escribiendo. Anotá cuánto tardó.
+- [ ] **9. Un corte de un minuto** (3 min)
+  - **Qué hacer:** en la misma sesión, apagá el wifi de la PC del cliente un minuto entero y prendelo.
+  - **Qué tiene que pasar:** a los 30 segundos terminan las dos. Vos leés "Se perdió la conexión con la PC del cliente." y él "Se perdió la conexión con el técnico. Revisá tu internet y pedí un código nuevo.". Al volver el wifi no vuelve la imagen, y con un código nuevo te podés conectar.
+- [ ] **10. Suspender la PC del cliente** (4 min)
+  - **Qué hacer:** con una sesión nueva, suspendela desde el menú Inicio. Al minuto, despertala y entrá.
+  - **Qué tiene que pasar:** tu lado ya había terminado, igual que en el paso 9. El del cliente termina apenas despierta. En ningún momento volvés a ver su pantalla.
+- [ ] **11. Dos redes, y el relé** (6 min)
+  - **Qué hacer:** conectá la PC del cliente al internet del teléfono y empezá una sesión. Usala un minuto, mirá qué dice abajo y terminala. Ahora obligala a pasar por el relé: en la PC del cliente abrí PowerShell como administrador y pegá esto, con la carpeta donde está el programa:
+
+    ```powershell
+    New-NetFirewallRule -DisplayName 'Prueba NX' -Direction Outbound -Protocol UDP -Action Block -Program 'C:\carpeta\nx-client.exe'
+    ```
+
+    Empezá otra sesión y usala un par de minutos. Al terminar, borrá la regla:
+
+    ```powershell
+    Remove-NetFirewallRule -DisplayName 'Prueba NX'
+    ```
+  - **Qué tiene que pasar:** las dos sesiones conectan. La primera puede decir "Directa" o "Por relé", según las redes; anotalo. La segunda dice "Por relé", y se puede trabajar aunque responda más lento.
+- [ ] **12. Terminar desde tu lado, y que no quede nada** (2 min)
+  - **Qué hacer:** con una sesión, tocá "Finalizar" en tu ventana. Cerrá las dos aplicaciones. En la PC del cliente, pegá `%TEMP%` en la barra del Explorador y buscá una carpeta `nx-assistance`. Usá un rato los dos teclados. Volvé a abrir la tuya.
+  - **Qué tiene que pasar:** el cliente lee "El técnico finalizó la sesión.". La carpeta no está, y los teclados andan como siempre. Tu aplicación no vuelve a pedir la clave.
+
 ## Tarea 2: captura
 
 - [ ] **Pantalla protegida con una ventana de autorización de Windows**

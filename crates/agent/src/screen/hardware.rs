@@ -120,7 +120,7 @@ impl<W: Works> Works for Noting<W> {
         self.works.look(patience)
     }
 
-    fn changed(&self, image: &W::Image) -> f64 {
+    fn changed(&self, image: &W::Image) -> Places {
         self.works.changed(image)
     }
 
@@ -195,7 +195,7 @@ fn watch_sizes(
             newest.map_or(CaptureEvent::Idle, |frame| CaptureEvent::Frame {
                 frame: common::at(frame, Instant::now()),
                 // As a program that always draws everything again.
-                changed: 1.0,
+                changed: Places::ALL,
             }),
         )
     };

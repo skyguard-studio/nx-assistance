@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use nx_media::{CaptureEvent, Capturer, Converter, Frame, Gpu, Rotation, declare_dpi_awareness};
+use nx_media::{
+    CaptureEvent, Capturer, Converter, Frame, Gpu, Places, Rotation, declare_dpi_awareness,
+};
 use nx_protocol::{ControlMessage, MAX_CURSOR_SIDE};
 use windows::Win32::Foundation::{COLORREF, HWND, POINT};
 use windows::Win32::Graphics::Direct3D11::*;
@@ -272,15 +274,17 @@ fn first_frame_does_not_wait_for_a_change() {
 /// It is what tells a film in a page from the page going by.
 #[test]
 #[ignore = "hardware"]
-fn a_frame_tells_how_much_of_the_screen_changed() {
+fn a_frame_tells_which_places_of_the_screen_changed() {
     let _screen = screen();
     let gpu = Gpu::primary().unwrap();
     let mut capturer = Capturer::new(&gpu).unwrap();
     let window = TestWindow::open();
-    let (width, height) = physical_size();
-    let of_window = f64::from(TestWindow::SIDE.pow(2)) / f64::from(width * height);
+    let side = |from: i32| from as u32..(from + TestWindow::SIDE) as u32;
+    let (x, y) = (side(TestWindow::LEFT), side(TestWindow::TOP));
+    let of_window = Places::touched(x, y, physical_size());
     let started = Instant::now();
-    let mut parts = Vec::new();
+    let mut least = Places::ALL;
+    let mut frames = 0;
     for colour in [RED, BLUE].into_iter().cycle() {
         if started.elapsed() > 2 * SECOND {
             break;
@@ -290,18 +294,16 @@ fn a_frame_tells_how_much_of_the_screen_changed() {
         if let CaptureEvent::Frame { frame, changed } = event
             && window_colour(&frame) == colour
         {
-            parts.push(changed);
+            assert!(changed | of_window == changed);
+            frames += 1;
+            if changed.count() < least.count() {
+                least = changed;
+            }
         }
     }
-    parts.sort_by(f64::total_cmp);
+    println!("{frames} frames; {of_window:?} and at least {least:?}");
     // Something else may be moving on the screen, but not all the time.
-    let (least, most) = (parts[0], *parts.last().unwrap());
-    println!(
-        "{} frames; the window is {of_window:.5} of the screen; changed from {least:.5} to {most:.5}",
-        parts.len()
-    );
-    assert!(least >= of_window * 0.99 && most <= 1.0);
-    assert!(least <= of_window * 1.5, "{least}");
+    assert!(least == of_window);
 }
 
 #[test]

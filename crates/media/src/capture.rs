@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::ops::BitOr;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,7 +15,7 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::core::Interface;
 
 use crate::cursor::{CursorTracker, Shape};
-use crate::{Frame, Gpu, MediaError, Rotation};
+use crate::{Frame, Gpu, MediaError, Places, Rotation};
 
 /// Wait between attempts to capture again after losing access.
 const RETRY: Duration = Duration::from_millis(200);
@@ -30,9 +31,9 @@ const GIVE_UP: Duration = Duration::from_secs(5);
 pub enum CaptureEvent {
     Frame {
         frame: Frame,
-        /// How much of the screen has been drawn again since the one before, from
-        /// 0 to 1. Some programs always draw their whole window.
-        changed: f64,
+        /// What has been drawn again since the one before. Some programs always
+        /// draw their whole window.
+        changed: Places,
     },
     /// `ControlMessage::Cursor` or `ControlMessage::CursorShape`. The position
     /// is that of the hot spot. A shape comes before its first use, and again
@@ -373,17 +374,20 @@ impl<'a> Update<'a> {
         Ok(Shape::decode(&info, &data).map(|shape| (info.HotSpot, shape)))
     }
 
-    /// The part of the screen that has been drawn again. All of it if Windows
-    /// does not say.
-    fn changed(&self) -> f64 {
-        let area = |r: RECT| f64::from(r.right - r.left) * f64::from(r.bottom - r.top);
-        let screen = f64::from(self.desc.Width) * f64::from(self.desc.Height);
+    /// What has been drawn again. The whole screen if Windows does not say.
+    fn changed(&self) -> Places {
+        let screen = (self.desc.Width, self.desc.Height);
+        let touched = |r: RECT| {
+            let [left, top, right, bottom] =
+                [r.left, r.top, r.right, r.bottom].map(|side| side.max(0) as u32);
+            Places::touched(left..right, top..bottom, screen)
+        };
         // If access was lost, the next acquire reports it.
         let areas = self.changed_areas().unwrap_or_default();
-        let changed: f64 = areas.into_iter().map(area).sum();
-        match changed {
-            0.0 => 1.0,
-            _ => f64::min(changed / screen, 1.0),
+        let changed = areas.into_iter().map(touched);
+        match changed.fold(Places::default(), Places::bitor) {
+            nowhere if nowhere.count() == 0 => Places::ALL,
+            somewhere => somewhere,
         }
     }
 

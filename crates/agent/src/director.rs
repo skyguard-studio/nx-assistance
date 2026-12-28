@@ -8,7 +8,7 @@ mod motion;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use nx_media::{EncodedFrame, MediaError, QualityController};
+use nx_media::{EncodedFrame, MediaError, Places, QualityController};
 use nx_protocol::ControlMessage;
 
 use motion::Motion;
@@ -69,8 +69,8 @@ pub(crate) trait Works {
     fn now(&self) -> Instant;
     /// The next news of the screen, waiting for it up to `patience`.
     fn look(&mut self, patience: Duration) -> Result<Sight<Self::Image>, MediaError>;
-    /// How much of the screen it changed, from 0 to 1.
-    fn changed(&self, image: &Self::Image) -> f64;
+    /// What it changed of the screen.
+    fn changed(&self, image: &Self::Image) -> Places;
     /// The one that it has to be encoded with, at that scale.
     fn size(&self, image: &Self::Image, scale: f64) -> (u32, u32);
     /// Starts to encode at that size, the first one as a keyframe.
@@ -122,7 +122,8 @@ pub(crate) fn show<W: Works>(
     loop {
         // While the line is busy with a large image there is time to see whether
         // the movement goes on, and to open another encoder.
-        let busy = motion.is_in_doubt(works.now());
+        let in_doubt_for = motion.in_doubt_for(works.now());
+        let busy = in_doubt_for.is_some();
         if !busy && !line.wait_ready() {
             break;
         }
@@ -130,10 +131,11 @@ pub(crate) fn show<W: Works>(
         if !busy && !new {
             motion.line_is_free(now);
         }
-        // One that came while the line was busy leaves now, if none is newer.
-        let image = match new {
-            true => Duration::ZERO,
-            false => still.patience(now),
+        let image = match in_doubt_for {
+            Some(left) => left,
+            // One that came while the line was busy leaves now, if none is newer.
+            None if new => Duration::ZERO,
+            None => still.patience(now),
         };
         let patience = LOOK.min(image).min(reporter.patience(now));
         let mut sight = works.look(patience)?;
@@ -146,9 +148,13 @@ pub(crate) fn show<W: Works>(
             reporter.pointer(message);
             sight = works.look(Duration::ZERO)?;
         }
+        let changed = match &sight {
+            Sight::Image(image) => Some(works.changed(image)),
+            _ => None,
+        };
+        motion.looked(works.now(), changed);
         match sight {
             Sight::Image(image) => {
-                motion.changed(works.now(), works.changed(&image));
                 last = Some(image);
                 new = true;
             }

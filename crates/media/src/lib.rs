@@ -8,6 +8,7 @@ mod convert;
 mod cursor;
 mod encode;
 mod gpu;
+mod places;
 mod quality;
 mod rate;
 mod slice;
@@ -28,6 +29,7 @@ pub use capture::{CaptureEvent, Capturer};
 pub use convert::Converter;
 pub use encode::{EncodedFrame, Encoder, EncoderConfig, EncoderKind};
 pub use gpu::{Frame, Gpu, Rotation};
+pub use places::Places;
 pub use quality::{FIRST_ESTIMATE, QualityController, StreamParams};
 pub use slot::LatestSlot;
 

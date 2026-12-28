@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use nx_media::{
     CaptureEvent, Capturer, Converter, EncodedFrame, Encoder, EncoderConfig, EncoderKind, Frame,
-    Gpu, MediaError,
+    Gpu, MediaError, Places,
 };
 use nx_protocol::ControlMessage;
 
@@ -114,7 +114,7 @@ fn even(side: u32) -> u32 {
 /// An image of the screen.
 struct Picture {
     captured: Frame,
-    changed: f64,
+    changed: Places,
     /// Ready to be encoded at the last size that it was asked for.
     converted: Option<Frame>,
 }
@@ -155,7 +155,7 @@ where
         })
     }
 
-    fn changed(&self, image: &Picture) -> f64 {
+    fn changed(&self, image: &Picture) -> Places {
         image.changed
     }
 

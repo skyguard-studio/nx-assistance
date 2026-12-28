@@ -14,7 +14,9 @@ use std::sync::Mutex;
 use tauri::WebviewWindow;
 use tracing::warn;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, OpenInputDesktop,
@@ -34,6 +36,9 @@ pub const SIZE: (i32, i32) = (320, 56);
 const BUTTON: i32 = 104;
 /// Around it, where it goes by itself.
 const MARGIN: i32 = 8;
+/// More than there ever are above it. Their order may change while they are
+/// looked at, and that could go on for ever.
+const WINDOWS_ABOVE: u32 = 1000;
 
 pub struct Notice {
     window: isize,
@@ -127,10 +132,7 @@ impl Notice {
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             }
         }
-        let mut rect = RECT::default();
-        // SAFETY: a plain call.
-        let here = unsafe { GetWindowRect(hwnd, &mut rect) }.map(|()| (rect.left, rect.top));
-        let (Ok(here), Ok(area)) = (here, Area::now()) else {
+        let Ok(here) = self.rect().map(corner) else {
             return Some(false);
         };
         if self.put(here, true).is_err() {
@@ -139,54 +141,53 @@ impl Notice {
         if another_desktop() {
             return Some(true);
         }
-        if !self.is_shown() {
+        if !is_shown(self.hwnd()) {
             return None;
         }
-        let in_sight =
-            self.cover
-                .lock()
-                .unwrap()
-                .look(self.is_covered(), &area.places(), |place| {
-                    self.put(place, true).is_err() || self.is_covered()
-                });
+        match self.uncover(here) {
+            Ok(true) => Some(true),
+            Ok(false) => None,
+            Err(_) => Some(false),
+        }
+    }
+
+    /// Whether it ends up in sight, there or in another place.
+    fn uncover(&self, here: Corner) -> Result<bool> {
+        let places = Area::now()?.places();
+        let mut cover = self.cover.lock().unwrap();
+        let in_sight = cover.look(self.is_covered(), &places, |place| {
+            // If it were still grabbed, it would go back with the pointer.
+            self.let_go();
+            self.put(place, true).is_err() || self.is_covered()
+        });
         if !in_sight {
-            let _ = self.put(here, true);
+            self.put(here, true)?;
         }
-        in_sight.then_some(true)
+        Ok(in_sight)
     }
 
-    /// Whether Windows would draw it, if nothing covered it.
-    fn is_shown(&self) -> bool {
-        let hwnd = self.hwnd();
-        let mut cloaked = 0u32;
-        // SAFETY: plain calls about a window of this thread, and `cloaked` is
-        // as large as it says.
-        unsafe {
-            // It fails if there is nothing that could hide it that way.
-            let _ = DwmGetWindowAttribute(
-                hwnd,
-                DWMWA_CLOAKED,
-                (&raw mut cloaked).cast(),
-                size_of::<u32>() as u32,
-            );
-            IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() && cloaked == 0
-        }
-    }
-
-    /// Whether another window is over its name, its middle or its button. Those
-    /// that let clicks through do not count.
+    /// Whether another window is over its name, its middle or its button.
     fn is_covered(&self) -> bool {
-        let mut rect = RECT::default();
-        // SAFETY: a plain call.
-        if unsafe { GetWindowRect(self.hwnd(), &mut rect) }.is_err() {
+        let Ok(rect) = self.rect() else {
             return true;
-        }
+        };
         let (width, y) = (rect.right - rect.left, (rect.top + rect.bottom) / 2);
-        [2, 5, 9].into_iter().any(|tenths| {
-            let x = rect.left + width * tenths / 10;
-            // SAFETY: plain calls, which take any point and any window.
-            unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) != self.hwnd() }
-        })
+        let points = [2, 5, 9].map(|tenths| (rect.left + width * tenths / 10, y));
+        let mut window = self.hwnd();
+        for _ in 0..WINDOWS_ABOVE {
+            // SAFETY: plain calls, which fail if the window is gone.
+            unsafe {
+                match GetWindow(window, GW_HWNDPREV) {
+                    Ok(above) => window = above,
+                    // The last one, or one that is gone meanwhile.
+                    Err(_) => return !IsWindow(Some(window)).as_bool(),
+                }
+            }
+            if covers(window, &points) {
+                return true;
+            }
+        }
+        true
     }
 
     pub fn hide(&self) {
@@ -197,9 +198,7 @@ impl Notice {
     }
 
     fn press(&self, x: i32) -> Result<()> {
-        let mut rect = RECT::default();
-        // SAFETY: a plain call.
-        unsafe { GetWindowRect(self.hwnd(), &mut rect)? };
+        let rect = self.rect()?;
         let pressed = if self.is_button(x, rect) {
             Pressed::Finish
         } else {
@@ -212,23 +211,34 @@ impl Notice {
         Ok(())
     }
 
-    /// Takes it to where the pointer is now, if the person has grabbed it.
+    /// Takes it to where the pointer is now, if the person has grabbed it and
+    /// nothing covers it there.
     fn drag(&self) -> Result<()> {
         let pressed = *self.pressed.lock().unwrap();
         let Some(Pressed::Body(grabbed)) = pressed else {
             return Ok(());
         };
         let at = pointer()?;
-        self.put((at.0 - grabbed.0, at.1 - grabbed.1), false)
+        let before = corner(self.rect()?);
+        self.put((at.0 - grabbed.0, at.1 - grabbed.1), false)?;
+        if self.is_covered() {
+            self.put(before, false)?;
+        }
+        Ok(())
+    }
+
+    fn let_go(&self) {
+        if self.pressed.lock().unwrap().take().is_some() {
+            // SAFETY: a plain call.
+            let _ = unsafe { ReleaseCapture() };
+        }
     }
 
     fn release(&self, x: i32) -> Result<()> {
         let pressed = self.pressed.lock().unwrap().take();
         // SAFETY: a plain call.
         unsafe { ReleaseCapture()? };
-        let mut rect = RECT::default();
-        // SAFETY: a plain call.
-        unsafe { GetWindowRect(self.hwnd(), &mut rect)? };
+        let rect = self.rect()?;
         if matches!(pressed, Some(Pressed::Finish)) && self.is_button(x, rect) {
             self.door.ask(Request::Finish);
         }
@@ -254,9 +264,65 @@ impl Notice {
         unsafe { SetWindowPos(self.hwnd(), Some(HWND_TOPMOST), x, y, width, height, flags) }
     }
 
+    fn rect(&self) -> Result<RECT> {
+        let mut rect = RECT::default();
+        // SAFETY: a plain call.
+        unsafe { GetWindowRect(self.hwnd(), &mut rect)? };
+        Ok(rect)
+    }
+
     fn hwnd(&self) -> HWND {
         HWND(self.window as *mut _)
     }
+}
+
+fn corner(rect: RECT) -> Corner {
+    (rect.left, rect.top)
+}
+
+/// Whether Windows would draw it, if nothing covered it.
+fn is_shown(window: HWND) -> bool {
+    let mut cloaked = 0u32;
+    // SAFETY: plain calls, and `cloaked` is as large as it says.
+    unsafe {
+        // It fails if there is nothing that could hide it that way.
+        let _ = DwmGetWindowAttribute(
+            window,
+            DWMWA_CLOAKED,
+            (&raw mut cloaked).cast(),
+            size_of::<u32>() as u32,
+        );
+        IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() && cloaked == 0
+    }
+}
+
+/// Whether a window that is above has one of the points. By where it is and not
+/// by asking who gets a click there, which skips the disabled ones: the Task
+/// Manager is so while it has a dialog open.
+fn covers(window: HWND, points: &[(i32, i32)]) -> bool {
+    /// Together, what lets clicks through: what other programs draw on top of
+    /// the screen. The technician would need to run a program for that.
+    const OVERLAY: isize = (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize;
+    let mut bounds = RECT::default();
+    // SAFETY: plain calls, and `bounds` is as large as it says.
+    unsafe {
+        if !is_shown(window) || GetWindowLongPtrW(window, GWL_EXSTYLE) & OVERLAY == OVERLAY {
+            return false;
+        }
+        // Without the shadow.
+        let visible = DwmGetWindowAttribute(
+            window,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&raw mut bounds).cast(),
+            size_of::<RECT>() as u32,
+        );
+        if visible.is_err() && GetWindowRect(window, &mut bounds).is_err() {
+            return false;
+        }
+    }
+    points.iter().any(|(x, y)| {
+        (bounds.left..bounds.right).contains(x) && (bounds.top..bounds.bottom).contains(y)
+    })
 }
 
 /// What the mouse does to the window.
@@ -374,6 +440,8 @@ fn pointer() -> Result<(i32, i32)> {
 
 #[cfg(test)]
 mod tests {
+    use windows::core::{PCWSTR, w};
+
     use super::*;
 
     #[test]
@@ -426,5 +494,69 @@ mod tests {
             assert!(!cover.look(true, &places, |_| true));
         }
         assert!(cover.look(true, &places, |place| place.0 == 0));
+    }
+
+    /// An owned window is always above its owner, as the Task Manager is.
+    fn window(owner: Option<HWND>, style: WINDOW_EX_STYLE, at: Corner) -> HWND {
+        // SAFETY: plain calls about a window of this thread, of a class that
+        // Windows has.
+        unsafe {
+            let window = CreateWindowExW(
+                style | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                PCWSTR::null(),
+                WS_POPUP,
+                at.0,
+                at.1,
+                SIZE.0,
+                SIZE.1,
+                owner,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+            window
+        }
+    }
+
+    #[test]
+    fn covered_by_a_disabled_window_it_leaves_and_is_not_grabbed_any_more() {
+        nx_media::declare_dpi_awareness().unwrap();
+        let place = Area::now().unwrap().places()[5];
+        let own = window(None, WINDOW_EX_STYLE(0), place);
+        let notice = Notice {
+            window: own.0 as isize,
+            door: Door::new(tokio::sync::mpsc::unbounded_channel().0),
+            pressed: Mutex::default(),
+            cover: Mutex::default(),
+        };
+        notice.put(place, true).unwrap();
+        assert!(!notice.is_covered());
+        window(Some(own), WS_EX_LAYERED | WS_EX_TRANSPARENT, place);
+        assert!(!notice.is_covered(), "an overlay");
+        let above = window(Some(own), WINDOW_EX_STYLE(0), place);
+        // SAFETY: a plain call about a window of this thread.
+        let _ = unsafe { EnableWindow(above, false) };
+        assert!(notice.is_covered());
+
+        *notice.pressed.lock().unwrap() = Some(Pressed::Body((0, 0)));
+        assert_eq!(notice.uncover(place), Ok(false), "only once");
+        assert!(notice.pressed.lock().unwrap().is_some());
+        assert_eq!(notice.uncover(place), Ok(true));
+        let now = corner(notice.rect().unwrap());
+        assert_ne!(now, place);
+        assert!(notice.pressed.lock().unwrap().is_none());
+
+        // The person takes it there again.
+        let at = pointer().unwrap();
+        let grabbed = (at.0 - place.0, at.1 - place.1);
+        *notice.pressed.lock().unwrap() = Some(Pressed::Body(grabbed));
+        notice.drag().unwrap();
+        assert_eq!(corner(notice.rect().unwrap()), now);
+        // SAFETY: a plain call about a window of this thread, and those that it
+        // owns go with it.
+        unsafe { DestroyWindow(own).unwrap() };
     }
 }

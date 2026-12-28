@@ -90,7 +90,8 @@ pub(crate) struct Session<'a> {
     source: Arc<dyn VideoSource>,
     /// The encoder of the graphics card has failed.
     software_only: Arc<AtomicBool>,
-    /// Attempts to come back that are closing, as nobody waits for them.
+    /// Connections that are closing without having been used. Nobody waits for
+    /// them until the end of the session.
     pub given_up: JoinSet<()>,
 }
 
@@ -114,7 +115,7 @@ impl Session<'_> {
         let reason = self.connections(hands, offer).await;
         let closed = async { while self.given_up.join_next().await.is_some() {} };
         if timeout(CLOSE_WITHIN, closed).await.is_err() {
-            warn!("an attempt to come back has not closed");
+            warn!("a connection that was not used has not closed");
         }
         reason
     }
@@ -139,7 +140,10 @@ impl Session<'_> {
             };
             let grip = match self.grab(hands) {
                 Ok(grip) => grip,
-                Err(reason) => return self.leave(reason),
+                Err(reason) => {
+                    self.given_up.spawn(peer.close());
+                    return self.leave(reason);
+                }
             };
             over = self.connection(grip, peer).run(Some(relayed)).await;
         }
@@ -154,10 +158,17 @@ impl Session<'_> {
     ) -> Result<(Option<Grip<'h>>, HostPeer), EndReason> {
         let grip = self.grab(hands)?;
         let number = offer.number;
-        let accepted = self.accept(offer);
+        let mut accepting = self.accept(offer);
         let (peer, sdp) = tokio::select! {
-            accepted = accepted => accepted?,
-            () = self.app.finished() => return Err(EndReason::ClientFinished),
+            accepted = &mut accepting => accepted?,
+            () = self.app.finished() => {
+                self.given_up.spawn(async {
+                    if let Ok((peer, _)) = accepting.await {
+                        peer.close().await;
+                    }
+                });
+                return Err(EndReason::ClientFinished);
+            }
         };
         self.answer(number, sdp)?;
         Ok((grip, peer))

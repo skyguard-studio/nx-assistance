@@ -41,10 +41,13 @@ function Test-Parts([object[]] $Parts) {
 try {
     # What is there from another time must not look like the result of this one.
     $null = New-Item -ItemType Directory -Force $dist
-    foreach ($name in @($programs.Keys) + 'SHA256SUMS.txt') {
-        $old = Join-Path $dist $name
-        if (Test-Path $old) { Remove-Item $old }
+    $old = @(@($programs.Keys) + 'SHA256SUMS.txt' | ForEach-Object { Join-Path $dist $_ } | Where-Object { Test-Path $_ })
+    # All or none: one that is running cannot be deleted, nor opened to write.
+    foreach ($file in $old) {
+        try { [IO.File]::Open($file, 'Open', 'ReadWrite', 'None').Close() }
+        catch { throw "No se puede reemplazar $file. Si está abierto, cerralo y volvé a intentar. No se cambió nada." }
     }
+    if ($old) { Remove-Item $old }
 
     Write-Host 'Las páginas y el servidor'
     $parts = @(foreach ($app in 'client', 'technician') {
@@ -65,13 +68,16 @@ try {
         NX_SERVER = $Server
     })
 
+    # Before copying any.
+    foreach ($name in @($programs.Keys) -like '*.exe') {
+        $bytes = [IO.File]::ReadAllBytes((Join-Path $Root $programs[$name]))
+        if (-not [Text.Encoding]::GetEncoding(28591).GetString($bytes).Contains($Server)) {
+            throw "$name no tiene adentro la dirección del servidor. En dist\ no quedó ningún programa."
+        }
+    }
     $sums = foreach ($name in $programs.Keys) {
         $to = Join-Path $dist $name
         Copy-Item (Join-Path $Root $programs[$name]) $to
-        if ($name -like '*.exe') {
-            $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($to))
-            if (-not $text.Contains($Server)) { throw "$name no tiene adentro la dirección del servidor." }
-        }
         '{0}  {1}' -f (Get-FileHash $to -Algorithm SHA256).Hash.ToLower(), $name
     }
     # As `sha256sum -c` reads it on Linux.

@@ -83,7 +83,10 @@ try {
     $broken = Invoke-Parts $build
     $failed += $broken
     Write-Host 'Las pruebas de Rust y Clippy'
-    $parts = @(New-Part 'clippy' 900 "cargo clippy --locked --workspace --all-targets $simulated -- -D warnings")
+    # Then the products as they ship: what exists only with the simulated network
+    # is not there. In the same part, as Cargo would not do both at once.
+    $parts = @(New-Part 'clippy' 900 ("cargo clippy --locked --workspace --all-targets $simulated -- -D warnings && " +
+        "cargo clippy --locked $($products.ForEach({ "-p $_" })) -- -D warnings"))
     if (-not $broken) {
         # Cargo would run these files one after another, which takes four minutes,
         # most of them waiting. More than three at once is too much for those that

@@ -46,6 +46,11 @@ pub fn connected(door: State<'_, Door>) {
 }
 
 #[tauri::command]
+pub fn lost(door: State<'_, Door>) {
+    door.ask(Request::Lost);
+}
+
+#[tauri::command]
 pub fn image_focus(has_it: bool, door: State<'_, Door>) {
     door.ask(Request::ImageFocus(has_it));
 }

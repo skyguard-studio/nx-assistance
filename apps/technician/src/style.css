@@ -283,8 +283,32 @@ h1:focus {
 }
 
 .screen {
+  position: relative;
   min-height: 0;
   background: black;
+}
+
+/* A click goes through it, and gives the focus to the image that will be back. */
+.cut {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1.25rem;
+  padding: 2rem;
+  background: black;
+  color: var(--on-bar);
+  font-size: 1.375rem;
+  font-weight: 600;
+  text-align: center;
+  pointer-events: none;
+}
+
+.cut .spinner {
+  border-color: rgb(255 255 255 / 0.2);
+  border-top-color: var(--on-bar);
 }
 
 .screen video {

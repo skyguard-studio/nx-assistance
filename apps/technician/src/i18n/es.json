@@ -25,6 +25,7 @@
   },
   "session": {
     "screen": "Pantalla de la PC del cliente",
+    "reconnecting": "Se cortó la conexión. Reintentando…",
     "direct": "Directa",
     "relayed": "Por relé",
     "rtt": "{n} ms",

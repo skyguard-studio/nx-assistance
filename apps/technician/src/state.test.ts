@@ -14,6 +14,7 @@ const session: State = {
   control: true,
   figures: null,
   notices: [],
+  reconnecting: false,
   finishing: false,
 };
 
@@ -77,6 +78,7 @@ describe("the way in", () => {
       { type: "connected", control: true },
       { type: "figures", figures: { rttMs: 1, fps: 1, relayed: false } },
       { type: "notice", notice: "inputRefused", on: true },
+      { type: "reconnecting" },
       { type: "finishing" },
     ] satisfies Event[]) {
       expect(reduce(code, late), late.type).toBe(code);
@@ -100,6 +102,22 @@ describe("the session", () => {
     const both = reduce(refused, { type: "notice", notice: "screenProtected", on: true });
     expect(both).toEqual({ ...session, notices: ["inputRefused", "screenProtected"] });
     expect(reduce(both, { type: "notice", notice: "inputRefused", on: false })).toEqual({
+      ...session,
+      notices: ["screenProtected"],
+    });
+  });
+
+  it("forgets with a cut what it knew of the connection", () => {
+    const cut = [
+      { type: "figures", figures: { rttMs: 12, fps: 30, relayed: true } },
+      { type: "notice", notice: "inputRefused", on: true },
+      { type: "reconnecting" },
+    ] satisfies Event[];
+    const back = cut.reduce(reduce, now);
+    expect(back).toEqual({ ...session, reconnecting: true });
+    // What the client's PC says of the new one may come before.
+    const told = reduce(back, { type: "notice", notice: "screenProtected", on: true });
+    expect(reduce(told, { type: "connected", control: true })).toEqual({
       ...session,
       notices: ["screenProtected"],
     });

@@ -42,6 +42,8 @@ export type SessionState = {
   control: boolean;
   figures: Figures | null;
   notices: Notice[];
+  /** The connection was cut, and there is no image until there is another one. */
+  reconnecting: boolean;
   finishing: boolean;
 };
 export type SecurityState = { view: "security" };
@@ -59,7 +61,9 @@ export type Event =
   /** There is a place beside the client's PC, and a key that both share. */
   | { type: "joined" }
   | { type: "accepted" }
+  /** Also when it comes back. */
   | { type: "connected"; control: boolean }
+  | { type: "reconnecting" }
   | { type: "figures"; figures: Figures }
   | { type: "notice"; notice: Notice; on: boolean }
   | { type: "finishing" }
@@ -88,14 +92,20 @@ export function reduce(state: State, event: Event): State {
     case "accepted":
       return state.view === "waiting" ? { view: "waiting", phase: "connecting" } : state;
     case "connected":
+      if (state.view === "session") return { ...state, reconnecting: false };
       return state.view === "waiting"
         ? {
             view: "session",
             control: event.control,
             figures: null,
             notices: [],
+            reconnecting: false,
             finishing: false,
           }
+        : state;
+    case "reconnecting":
+      return state.view === "session"
+        ? { ...state, figures: null, notices: [], reconnecting: true }
         : state;
     case "figures":
       return state.view === "session" ? { ...state, figures: event.figures } : state;

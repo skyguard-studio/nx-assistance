@@ -69,6 +69,7 @@ fn show(texts: &Texts, data: &DataFolder, crashed: &Crashed) -> tauri::Result<()
             commands::connect,
             commands::send_offer,
             commands::connected,
+            commands::lost,
             commands::image_focus,
             commands::finish,
             commands::closed,

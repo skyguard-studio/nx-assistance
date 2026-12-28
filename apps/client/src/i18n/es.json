@@ -25,6 +25,8 @@
   "active": {
     "connecting": "Conectando con {nombre}…",
     "connected": "{nombre} está conectado",
+    "reconnecting": "Se cortó la conexión con {nombre}. Reintentando…",
+    "reconnectingNotice": "Reconectando con {nombre}…",
     "viewOnly": "Ve tu pantalla. No puede usar tu mouse ni tu teclado.",
     "control": "Ve tu pantalla y puede usar tu mouse y tu teclado.",
     "finish": "Finalizar",

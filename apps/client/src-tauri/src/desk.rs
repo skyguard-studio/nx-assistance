@@ -21,7 +21,7 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until};
 use tracing::{info, warn};
 
-use crate::page::{NoticeEvent, PageEvent, Reason};
+use crate::page::{NoticeEvent, PageEvent, Phase, Reason};
 
 /// From a request to when it can be accepted. The page counts it too, from
 /// when it can be seen.
@@ -189,14 +189,25 @@ enum Stage {
         request: u32,
     },
     Accepted,
+    /// The connection was cut, and the agent waits for the technician. It has the
+    /// permissions already, so the notice stays.
+    Reconnecting,
     Finishing,
+}
+
+impl Session {
+    fn phase(&self) -> Phase {
+        match self.stage {
+            Stage::Finishing => Phase::Finishing,
+            Stage::Reconnecting => Phase::Reconnecting,
+            _ if self.connected => Phase::Connected,
+            _ => Phase::Connecting,
+        }
+    }
 }
 
 impl<W: Windows, U: Fn() -> Duration> Desk<W, U> {
     fn hear(&mut self, event: AgentEvent) {
-        if let AgentEvent::Reconnecting = event {
-            return;
-        }
         if let State::Session(session) = &mut self.state {
             match event {
                 AgentEvent::Started {
@@ -206,7 +217,17 @@ impl<W: Windows, U: Fn() -> Duration> Desk<W, U> {
                     session.technician = technician;
                     session.control = permissions.control;
                     session.connected = true;
+                    if session.stage == Stage::Reconnecting {
+                        session.stage = Stage::Accepted;
+                    }
                     return self.tell();
+                }
+                AgentEvent::Reconnecting => {
+                    if session.stage == Stage::Accepted {
+                        session.stage = Stage::Reconnecting;
+                        self.tell();
+                    }
+                    return;
                 }
                 AgentEvent::Ended(_) => {}
                 // The request was already over when it was accepted.
@@ -259,6 +280,7 @@ impl<W: Windows, U: Fn() -> Duration> Desk<W, U> {
                 }
                 State::Ended(self.reason(reason))
             }
+            // Of a session that there is not.
             AgentEvent::Reconnecting => return,
         };
         self.enter(state);
@@ -398,7 +420,7 @@ impl<W: Windows, U: Fn() -> Duration> Desk<W, U> {
         };
         let command = match session.stage {
             Stage::Opening { request } => AgentCommand::Reject { request },
-            Stage::Accepted => AgentCommand::Finish,
+            Stage::Accepted | Stage::Reconnecting => AgentCommand::Finish,
             Stage::Finishing => return,
         };
         info!(?cause, "finishing");
@@ -473,8 +495,7 @@ impl<W: Windows, U: Fn() -> Duration> Desk<W, U> {
             notice(match &self.state {
                 State::Session(session) => Some(NoticeEvent {
                     technician: session.technician.clone(),
-                    connected: session.connected,
-                    finishing: session.stage == Stage::Finishing,
+                    phase: session.phase(),
                 }),
                 _ => None,
             });
@@ -499,18 +520,17 @@ impl<W: Windows, U: Fn() -> Duration> Desk<W, U> {
             State::Rejecting => PageEvent::Preparing,
             State::Session(session) => {
                 let (technician, control) = (session.technician.clone(), session.control);
-                if session.stage == Stage::Finishing {
-                    PageEvent::Finishing
-                } else if session.connected {
-                    PageEvent::Started {
+                match session.phase() {
+                    Phase::Connecting => PageEvent::Connecting {
                         technician,
                         control,
-                    }
-                } else {
-                    PageEvent::Connecting {
+                    },
+                    Phase::Connected => PageEvent::Started {
                         technician,
                         control,
-                    }
+                    },
+                    Phase::Reconnecting => PageEvent::Reconnecting { technician },
+                    Phase::Finishing => PageEvent::Finishing,
                 }
             }
             State::Ended(reason) => PageEvent::Ended { reason: *reason },

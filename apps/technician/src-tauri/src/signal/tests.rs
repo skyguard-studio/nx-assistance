@@ -218,6 +218,17 @@ impl FakeServer {
         (program, wire, channel, answer)
     }
 
+    /// Until the page says that its connection was lost, with the hook gone.
+    async fn lost(&self) -> (Program, Wire, SecureChannel) {
+        let (mut program, wire, channel) = self.answered().await;
+        program.ask(Request::Connected);
+        assert!(matches!(program.event().await, PageEvent::Key(_)));
+        program.ask(Request::Lost);
+        program.no_event().await;
+        assert_eq!(*program.hooks.lock().unwrap(), ["on", "off"]);
+        (program, wire, channel)
+    }
+
     /// Until the page has the answer.
     async fn answered(&self) -> (Program, Wire, SecureChannel) {
         let (program, mut wire, mut channel, answer) = self.asked().await;
@@ -244,6 +255,18 @@ impl Wire {
         }];
         let resume_token = token.into();
         self.send(&FromServer::Joined { resume_token, ice }).await;
+    }
+
+    /// Shows that the server is alive, and waits until the program knows.
+    async fn ping(&mut self) {
+        soon(self.0.send(Message::Ping("".into()))).await.unwrap();
+        loop {
+            match soon(self.0.next()).await {
+                Some(Ok(Message::Pong(_))) => return,
+                Some(Ok(Message::Ping(_))) => {}
+                other => panic!("expected a pong, got {other:?}"),
+            }
+        }
     }
 
     async fn relay(&mut self, payload: Vec<u8>) {
@@ -289,8 +312,12 @@ impl Wire {
 }
 
 fn accepted(control: bool) -> Vec<u8> {
+    answer_to(1, control)
+}
+
+fn answer_to(offer: u64, control: bool) -> Vec<u8> {
     encode(&Answer {
-        offer: 1,
+        offer,
         sdp: ANSWER.into(),
         permissions: Permissions {
             view: true,
@@ -404,6 +431,107 @@ async fn what_an_honest_client_never_sends_ends_everything() {
     }
 }
 
+// --- After a cut
+
+#[tokio::test]
+async fn after_a_cut_the_page_gets_the_answer_to_its_last_offer() {
+    let server = FakeServer::start().await;
+    let (mut program, mut wire, mut channel) = server.lost().await;
+    // Without an answer there is no connection to have the keyboard for.
+    program.ask(Request::Connected);
+    let first = program.offer("second offer");
+    let (kind, body) = channel.open(&wire.relayed().await).unwrap();
+    assert_eq!((kind, &*body), (Kind::Offer, &b"second offer"[..]));
+    program.no_event().await;
+    // It did not connect in time, so the page tries again.
+    let mut second = program.offer("third offer");
+    assert_eq!(settled(first).await, Err(Problem::Cancelled));
+    channel.open(&wire.relayed().await).unwrap();
+    assert_eq!(channel.last_opened(), 3);
+
+    // The answer to the one before was still on its way.
+    let old = channel.seal(Kind::Answer, &answer_to(2, true)).unwrap();
+    wire.relay(old).await;
+    nothing(&mut second).await;
+    let new = channel.seal(Kind::Answer, &answer_to(3, true)).unwrap();
+    wire.relay(new).await;
+    let accepted = settled(second).await.unwrap();
+    assert_eq!((&*accepted.sdp, accepted.control), (ANSWER, true));
+    program.ask(Request::Connected);
+    assert!(matches!(program.event().await, PageEvent::Key(_)));
+    assert_eq!(*program.hooks.lock().unwrap(), ["on", "off", "on"]);
+    // And there are no more offers until the next one.
+    let refused = settled(program.offer(OFFER)).await;
+    assert_eq!(refused, Err(Problem::Refused));
+
+    // Late too, and as harmless. The session goes on.
+    let old = channel.seal(Kind::Answer, &answer_to(2, true)).unwrap();
+    wire.relay(old).await;
+    program.no_event().await;
+}
+
+#[tokio::test]
+async fn nothing_else_is_good_after_a_cut() {
+    let server = FakeServer::start().await;
+    let finished = encode(&EndReason::ClientFinished);
+    for (kind, body, problem) in [
+        (Some(Kind::End), &*finished, Problem::ClientFinished),
+        (Some(Kind::Offer), b"", Problem::Security),
+        (Some(Kind::Rejected), b"", Problem::Security),
+        (Some(Kind::Answer), b"not an answer", Problem::Security),
+        // With more than the person allowed, or less.
+        (Some(Kind::Answer), &*answer_to(2, false), Problem::Security),
+        (None, b"garbage", Problem::Security),
+    ] {
+        let (mut program, mut wire, mut channel) = server.lost().await;
+        let answer = program.offer(OFFER);
+        channel.open(&wire.relayed().await).unwrap();
+        let message = match kind {
+            Some(kind) => channel.seal(kind, body).unwrap(),
+            None => body.to_vec(),
+        };
+        wire.relay(message).await;
+        assert_eq!(settled(answer).await, Err(problem), "{kind:?}");
+        let ended = PageEvent::Ended { reason: problem };
+        assert_eq!(program.event().await, ended);
+        wire.left().await;
+    }
+
+    // Twice the same answer.
+    let (mut program, mut wire, mut channel) = server.lost().await;
+    let answer = program.offer(OFFER);
+    channel.open(&wire.relayed().await).unwrap();
+    for _ in 0..2 {
+        let body = answer_to(2, true);
+        wire.relay(channel.seal(Kind::Answer, &body).unwrap()).await;
+    }
+    settled(answer).await.unwrap();
+    let reason = Problem::Security;
+    assert_eq!(program.event().await, PageEvent::Ended { reason });
+}
+
+#[tokio::test]
+async fn without_the_server_a_cut_is_the_end() {
+    let server = FakeServer::start().await;
+    for left_before in [true, false] {
+        let (mut program, mut wire, _channel) = server.answered().await;
+        program.ask(Request::Connected);
+        program.event().await;
+        if left_before {
+            wire.send(&FromServer::PeerLeft).await;
+            program.no_event().await;
+            program.ask(Request::Lost);
+        } else {
+            program.ask(Request::Lost);
+            program.no_event().await;
+            wire.send(&FromServer::PeerLeft).await;
+        }
+        let reason = Problem::ConnectionLost;
+        assert_eq!(program.event().await, PageEvent::Ended { reason });
+        assert_eq!(*program.hooks.lock().unwrap(), ["on", "off"]);
+    }
+}
+
 #[tokio::test]
 async fn the_client_says_why_there_is_no_session() {
     let server = FakeServer::start().await;
@@ -445,6 +573,7 @@ async fn the_client_says_why_there_is_no_session() {
     // Once there is an answer, that says nothing about the session.
     let (mut program, mut wire, _channel) = server.answered().await;
     wire.send(&FromServer::PeerLeft).await;
+    wire.left().await;
     program.no_event().await;
 }
 
@@ -582,6 +711,14 @@ async fn the_technician_can_leave_at_any_moment() {
         wire.told_and_left(&mut channel).await;
         assert_eq!(*program.hooks.lock().unwrap(), ["on", "off"]);
 
+        // While it comes back after a cut.
+        let (mut program, mut wire, mut channel) = server.lost().await;
+        let answer = program.offer(OFFER);
+        channel.open(&wire.relayed().await).unwrap();
+        leave(&mut program);
+        assert_eq!(settled(answer).await, Err(Problem::Cancelled));
+        wire.told_and_left(&mut channel).await;
+
         // And then everything starts again.
         let joining = program.connect(CODE);
         server.meet(CODE).await;
@@ -648,16 +785,53 @@ async fn every_wait_ends() {
     assert_eq!(program.event().await, PageEvent::Ended { reason });
     wire.left().await;
 
-    // Once connected, the server is of no use for long.
+    // A page that does not connect, and does not say so.
+    let (mut program, mut wire, mut channel) = server.answered().await;
+    tokio::time::advance(CONNECT_WITHIN + PAGE_LATE_BY).await;
+    let reason = Problem::ConnectionLost;
+    assert_eq!(program.event().await, PageEvent::Ended { reason });
+    wire.told_and_left(&mut channel).await;
+
+    // Once connected there is no limit, and the place is kept for a cut.
     let (mut program, mut wire, _channel) = server.answered().await;
     program.ask(Request::Connected);
     program.event().await;
-    tokio::time::advance(KEPT_FOR - Duration::from_secs(1)).await;
-    nothing(wire.0.next()).await;
-    tokio::time::advance(Duration::from_secs(1)).await;
-    wire.left().await;
+    for _ in 0..4 {
+        tokio::time::advance(Duration::from_secs(40)).await;
+        wire.ping().await;
+    }
     program.no_event().await;
     assert_eq!(*program.hooks.lock().unwrap(), ["on"]);
+
+    // After one it is 30 s, whatever the page offers meanwhile.
+    program.ask(Request::Lost);
+    program.no_event().await;
+    let mut wire = wire;
+    wire.ping().await;
+    tokio::time::advance(RECOVER_WITHIN - Duration::from_secs(1)).await;
+    let answer = program.offer(OFFER);
+    wire.relayed().await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let reason = Problem::ConnectionLost;
+    assert_eq!(settled(answer).await, Err(reason));
+    assert_eq!(program.event().await, PageEvent::Ended { reason });
+    // The client's PC hears of it too.
+    wire.relayed().await;
+    wire.left().await;
+}
+
+/// The cut may have taken it too, and it says nothing.
+#[tokio::test(start_paused = true)]
+async fn after_a_cut_a_dead_line_is_replaced() {
+    let _stopped = stop_clock();
+    let server = FakeServer::start().await;
+    let (_program, _dead, _channel) = server.lost().await;
+    tokio::time::advance(Duration::from_secs(3)).await;
+    nothing(server.0.accept()).await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let mut wire = server.accept().await;
+    let resume_token = "first".into();
+    assert_eq!(wire.recv().await, ToServer::Resume { resume_token });
 }
 
 #[tokio::test(start_paused = true)]

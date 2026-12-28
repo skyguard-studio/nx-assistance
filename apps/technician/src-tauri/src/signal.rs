@@ -7,13 +7,15 @@
 //!   only once for each offer;
 //! - the first sealed message that does not open is a wrong code; anything
 //!   unexpected after that ends everything with `Problem::Security`;
-//! - the code is forgotten as soon as the handshake has started.
+//! - the code is forgotten as soon as the handshake has started;
+//! - after a cut the page has 30 s for more offers, sealed with the same key. An
+//!   answer says which one it is for, and only that of the last one is good.
 //!
 //! A page can hang, reload or crash: another one that arrives ends whatever the
 //! one before was doing. Every wait has a limit.
 
 use std::future::pending;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::time::Duration;
 
 use nx_protocol::{
@@ -32,11 +34,15 @@ const NEGOTIATION_WITHIN: Duration = Duration::from_secs(20);
 /// The 120 s that the client's PC gives the person, and the 10 that it may take
 /// to get ready after that. It says so itself; this is in case that is lost.
 const CONSENT_WITHIN: Duration = Duration::from_secs(135);
-/// For the page to connect, once it has the answer. It gives up at 30 s.
+/// For the page to connect, once it has the answer. It gives up by itself.
 const CONNECT_WITHIN: Duration = Duration::from_secs(30);
-/// How long the place in the server is kept once connected: the client's PC may
-/// have said there that it was ending.
-const KEPT_FOR: Duration = Duration::from_secs(10);
+/// How much later than that it is clear that it does not.
+const PAGE_LATE_BY: Duration = Duration::from_secs(5);
+/// For it to connect again after a cut. The client's PC waits as long.
+const RECOVER_WITHIN: Duration = Duration::from_secs(30);
+/// Between two looks at the clock: the time that this PC spends suspended does
+/// not end a wait.
+const LOOK_AGAIN_AFTER: Duration = Duration::from_secs(1);
 /// For the page to finish the session when the window is closed. It needs 500 ms
 /// for its farewell.
 const FAREWELL_WITHIN: Duration = Duration::from_millis(1500);
@@ -62,6 +68,8 @@ pub enum Request {
     Offer { sdp: String, reply: Reply<Accepted> },
     /// The page has a direct connection to the client's PC.
     Connected,
+    /// It has not got it any more, and is going to offer another one.
+    Lost,
     /// Whether what the technician types is for the image.
     ImageFocus(bool),
     /// The technician leaves, at any moment.
@@ -161,16 +169,39 @@ enum Stage<H> {
         until: Instant,
         reply: Reply<Accepted>,
     },
-    /// The page has the answer, and the rest is up to it.
+    /// The page has the answer, and connects.
     Answered {
-        /// `None` once this side has left the server.
+        /// `None` once the place in the server is lost. The session goes on
+        /// without it.
         line: Option<Line>,
         until: Instant,
         control: bool,
-        connected: bool,
-        /// Only while connected, and with control.
+    },
+    /// The rest is up to the page. The place in the server is for a cut, and for
+    /// what the client's PC says there.
+    Connected {
+        line: Option<Line>,
+        control: bool,
+        /// Only with control. It exists nowhere else.
         hook: Option<H>,
     },
+    /// The page has lost its connection, and offers others.
+    Lost {
+        line: Line,
+        until: Instant,
+        /// What the person had allowed.
+        control: bool,
+        offered: Offered,
+    },
+}
+
+/// How it goes with the last offer after a cut.
+enum Offered {
+    No,
+    /// The client's PC has not answered it.
+    Waiting(Reply<Accepted>),
+    /// The page has the answer.
+    Answered,
 }
 
 enum News {
@@ -181,21 +212,45 @@ enum News {
 }
 
 impl<H> Stage<H> {
+    /// The place in the server, once there is a key.
+    fn line(&mut self) -> Option<&mut Line> {
+        match self {
+            Self::Idle | Self::Joining { .. } => None,
+            Self::Ready { line, .. } | Self::Asked { line, .. } | Self::Lost { line, .. } => {
+                Some(line)
+            }
+            Self::Answered { line, .. } | Self::Connected { line, .. } => line.as_mut(),
+        }
+    }
+
     /// None is lost if the future is dropped.
     async fn next(&mut self) -> News {
         let (line, until) = match self {
             Self::Joining { work, .. } => return News::Joined(work.await),
-            Self::Ready { line, until } | Self::Asked { line, until, .. } => (line, *until),
-            Self::Answered {
-                line: Some(line),
-                until,
-                ..
-            } => (line, *until),
-            Self::Idle | Self::Answered { line: None, .. } => return pending().await,
+            Self::Ready { line, until }
+            | Self::Asked { line, until, .. }
+            | Self::Lost { line, until, .. } => (Some(line), Some(*until)),
+            Self::Answered { line, until, .. } => (line.as_mut(), Some(*until)),
+            Self::Connected { line, .. } => (line.as_mut(), None),
+            Self::Idle => (None, None),
         };
-        tokio::select! {
-            message = line.signal.next() => News::Message(message),
-            () = sleep_until(until) => News::TimeIsUp,
+        let mut message = pin!(async {
+            match line {
+                Some(line) => line.signal.next().await,
+                None => pending().await,
+            }
+        });
+        loop {
+            let now = Instant::now();
+            // Before any message: this PC may have been suspended.
+            if until.is_some_and(|until| now >= until) {
+                return News::TimeIsUp;
+            }
+            let look_at = until.map(|until| until.min(now + LOOK_AGAIN_AFTER));
+            tokio::select! {
+                message = &mut message => return News::Message(message),
+                () = sleep_until(look_at.unwrap_or(now)), if look_at.is_some() => {}
+            }
         }
     }
 }
@@ -231,8 +286,9 @@ impl<S: Surroundings> Desk<S> {
             },
             Request::Offer { sdp, reply } => self.offer(&sdp, reply),
             Request::Connected => self.connected(),
+            Request::Lost => self.lost(),
             Request::ImageFocus(has_it) => {
-                if let Stage::Answered {
+                if let Stage::Connected {
                     hook: Some(hook), ..
                 } = &self.stage
                 {
@@ -257,42 +313,94 @@ impl<S: Surroundings> Desk<S> {
 
     fn offer(&mut self, sdp: &str, reply: Reply<Accepted>) {
         let is_offer = !sdp.is_empty() && sdp.len() <= MAX_SDP;
-        let mut line = match std::mem::replace(&mut self.stage, Stage::Idle) {
-            Stage::Ready { line, .. } if is_offer => line,
-            other => {
-                self.stage = other;
+        let line = match &mut self.stage {
+            Stage::Ready { line, .. } | Stage::Lost { line, .. } if is_offer => line,
+            _ => {
                 let _ = reply.send(Err(Problem::Refused));
                 return;
             }
         };
         if line.send(Kind::Offer, sdp.as_bytes()).is_err() {
             let _ = reply.send(Err(Problem::Security));
-            return;
+            return self.end(Problem::Security);
         }
-        info!("waiting for the person at the client's PC");
-        self.stage = Stage::Asked {
-            line,
-            until: Instant::now() + CONSENT_WITHIN,
-            reply,
+        self.stage = match std::mem::replace(&mut self.stage, Stage::Idle) {
+            Stage::Ready { line, .. } => {
+                info!("waiting for the person at the client's PC");
+                Stage::Asked {
+                    line,
+                    until: Instant::now() + CONSENT_WITHIN,
+                    reply,
+                }
+            }
+            Stage::Lost {
+                line,
+                until,
+                control,
+                offered,
+            } => {
+                info!("trying to come back");
+                // The page has given up the one before.
+                offered.fails(Problem::Cancelled);
+                Stage::Lost {
+                    line,
+                    until,
+                    control,
+                    offered: Offered::Waiting(reply),
+                }
+            }
+            other => other,
         };
     }
 
     fn connected(&mut self) {
-        if let Stage::Answered {
-            until,
+        self.stage = match std::mem::replace(&mut self.stage, Stage::Idle) {
+            Stage::Answered { line, control, .. } => self.session(line, control),
+            Stage::Lost {
+                line,
+                control,
+                offered: Offered::Answered,
+                ..
+            } => self.session(Some(line), control),
+            other => other,
+        };
+    }
+
+    fn session(&self, line: Option<Line>, control: bool) -> Stage<S::Hook> {
+        info!(control, "connected");
+        let page = self.page.as_ref().filter(|_| control);
+        Stage::Connected {
+            line,
             control,
-            connected: connected @ false,
-            hook,
-            ..
-        } = &mut self.stage
-        {
-            info!(control, "connected");
-            *connected = true;
-            *until = Instant::now() + KEPT_FOR;
-            if *control && let Some(page) = &self.page {
-                *hook = Some(self.surroundings.hook(page.clone()));
-            }
+            hook: page.map(|page| self.surroundings.hook(page.clone())),
         }
+    }
+
+    /// The keyboard goes back to this PC before anything else.
+    fn lost(&mut self) {
+        let Stage::Connected {
+            line,
+            control,
+            hook,
+        } = &mut self.stage
+        else {
+            return;
+        };
+        drop(hook.take());
+        let control = *control;
+        let Some(line) = line.take() else {
+            // There is no way to agree on another connection.
+            return self.end(Problem::ConnectionLost);
+        };
+        info!("the connection was lost");
+        // Whatever cut it may have cut this one too.
+        line.signal.check();
+        self.stage = Stage::Lost {
+            line,
+            until: Instant::now() + RECOVER_WITHIN,
+            control,
+            offered: Offered::No,
+        };
     }
 
     fn hear(&mut self, news: News) {
@@ -313,7 +421,13 @@ impl<S: Surroundings> Desk<S> {
             }
             News::Message(message) => self.hear_message(message),
             News::TimeIsUp => match &mut self.stage {
-                Stage::Answered { line, .. } => *line = None,
+                Stage::Answered { .. } | Stage::Lost { .. } => {
+                    // The client's PC may still be waiting.
+                    if let Some(line) = self.stage.line() {
+                        line.say_goodbye();
+                    }
+                    self.end(Problem::ConnectionLost);
+                }
                 _ => self.end(Problem::CodeGone),
             },
         }
@@ -322,8 +436,10 @@ impl<S: Surroundings> Desk<S> {
     fn hear_message(&mut self, message: Option<FromServer>) {
         let line = match &mut self.stage {
             Stage::Ready { line, .. } | Stage::Asked { line, .. } => line,
-            Stage::Answered { .. } => return self.hear_after_the_answer(message),
-            _ => return,
+            Stage::Answered { .. } | Stage::Connected { .. } | Stage::Lost { .. } => {
+                return self.hear_after_the_answer(message);
+            }
+            Stage::Idle | Stage::Joining { .. } => return,
         };
         let payload = match message {
             Some(FromServer::Relay { payload }) => payload,
@@ -339,51 +455,85 @@ impl<S: Surroundings> Desk<S> {
             return self.end(Problem::Security);
         }
         match kind {
-            Kind::Answer => match decode_signal::<Answer>(&body) {
-                Ok(answer) => self.answered(answer),
-                Err(_) => self.end(Problem::Security),
-            },
+            Kind::Answer => self.answered(&body),
             Kind::Rejected => self.end(Problem::Rejected),
             Kind::End => self.end(ending(&body)),
             Kind::Offer => self.end(Problem::Security),
         }
     }
 
-    /// The only place where the page gets an SDP: of a message that has opened.
-    fn answered(&mut self, answer: Answer) {
-        let Stage::Asked { line, reply, .. } = std::mem::replace(&mut self.stage, Stage::Idle)
-        else {
+    /// The person has already accepted, so there is no wrong code any more.
+    fn hear_after_the_answer(&mut self, message: Option<FromServer>) {
+        let Some(line) = self.stage.line() else {
             return;
         };
-        let control = answer.permissions.control;
-        info!(control, "accepted");
-        self.stage = Stage::Answered {
-            line: Some(line),
-            until: Instant::now() + CONNECT_WITHIN + KEPT_FOR,
-            control,
-            connected: false,
-            hook: None,
+        let payload = match message {
+            Some(FromServer::Relay { payload }) => payload,
+            Some(FromServer::PeerLeft | FromServer::Error { .. }) | None => {
+                return self.without_the_server();
+            }
+            Some(_) => return,
         };
-        let sdp = answer.sdp;
-        let _ = reply.send(Ok(Accepted { sdp, control }));
+        match line.channel.open(&payload) {
+            Ok((Kind::Answer, body)) => self.answered(&body),
+            Ok((Kind::End, body)) => self.end(ending(&body)),
+            _ => self.end(Problem::Security),
+        }
     }
 
-    /// The session no longer needs the server: only what the client's PC says
-    /// through it matters.
-    fn hear_after_the_answer(&mut self, message: Option<FromServer>) {
-        let Stage::Answered { line, .. } = &mut self.stage else {
-            return;
+    /// A session needs it only to begin, and to come back.
+    fn without_the_server(&mut self) {
+        match &mut self.stage {
+            Stage::Answered { line, .. } | Stage::Connected { line, .. } => *line = None,
+            _ => self.end(Problem::ConnectionLost),
+        }
+    }
+
+    /// The only place where the page gets an SDP: `body` is that of an answer that
+    /// has opened.
+    fn answered(&mut self, body: &[u8]) {
+        let last_offer = self.stage.line().map(|line| line.channel.last_sent());
+        let Ok(answer) = decode_signal::<Answer>(body) else {
+            return self.end(Problem::Security);
         };
-        match (message, line.as_mut()) {
-            (Some(FromServer::Relay { payload }), Some(open)) => {
-                let problem = match open.channel.open(&payload) {
-                    Ok((Kind::End, body)) => ending(&body),
-                    _ => Problem::Security,
+        if Some(answer.offer) != last_offer {
+            info!("an answer to an old offer");
+            return;
+        }
+        let Answer {
+            sdp, permissions, ..
+        } = answer;
+        match std::mem::replace(&mut self.stage, Stage::Idle) {
+            Stage::Asked { line, reply, .. } => {
+                let control = permissions.control;
+                info!(control, "accepted");
+                self.stage = Stage::Answered {
+                    line: Some(line),
+                    until: Instant::now() + CONNECT_WITHIN + PAGE_LATE_BY,
+                    control,
                 };
-                self.end(problem);
+                let _ = reply.send(Ok(Accepted { sdp, control }));
             }
-            (None | Some(FromServer::PeerLeft | FromServer::Error { .. }), _) => *line = None,
-            _ => {}
+            // Nobody has allowed anything since the first time.
+            Stage::Lost {
+                line,
+                until,
+                control,
+                offered: Offered::Waiting(reply),
+            } if permissions.control == control => {
+                self.stage = Stage::Lost {
+                    line,
+                    until,
+                    control,
+                    offered: Offered::Answered,
+                };
+                let _ = reply.send(Ok(Accepted { sdp, control }));
+            }
+            // Another answer to the same offer.
+            other => {
+                self.stage = other;
+                self.end(Problem::Security);
+            }
         }
     }
 
@@ -393,9 +543,12 @@ impl<S: Surroundings> Desk<S> {
         match std::mem::replace(&mut self.stage, Stage::Idle) {
             Stage::Asked { reply, .. } => {
                 let _ = reply.send(Err(problem));
+                return;
             }
-            _ => self.tell(PageEvent::Ended { reason: problem }),
+            Stage::Lost { offered, .. } => offered.fails(problem),
+            _ => {}
         }
+        self.tell(PageEvent::Ended { reason: problem });
     }
 
     /// The technician leaves. What was on its way still goes, by itself.
@@ -430,7 +583,14 @@ impl<S: Surroundings> Desk<S> {
                 line.say_goodbye();
                 Some(line)
             }
-            Stage::Answered { line, .. } => {
+            Stage::Lost {
+                mut line, offered, ..
+            } => {
+                offered.fails(Problem::Cancelled);
+                line.say_goodbye();
+                Some(line)
+            }
+            Stage::Answered { line, .. } | Stage::Connected { line, .. } => {
                 let mut line = line?;
                 line.say_goodbye();
                 Some(line)
@@ -440,7 +600,11 @@ impl<S: Surroundings> Desk<S> {
 
     /// Whether the page has something to finish before the program exits.
     fn ask_to_finish(&mut self) -> bool {
-        let has_session = matches!(self.stage, Stage::Answered { .. }) && self.page.is_some();
+        let has_session = self.page.is_some()
+            && matches!(
+                self.stage,
+                Stage::Answered { .. } | Stage::Connected { .. } | Stage::Lost { .. }
+            );
         if has_session {
             self.close_at = Some(Instant::now() + FAREWELL_WITHIN);
             self.tell(PageEvent::Closing);
@@ -451,6 +615,14 @@ impl<S: Surroundings> Desk<S> {
     fn tell(&self, event: PageEvent) {
         if let Some(page) = &self.page {
             page(event);
+        }
+    }
+}
+
+impl Offered {
+    fn fails(self, problem: Problem) {
+        if let Self::Waiting(reply) = self {
+            let _ = reply.send(Err(problem));
         }
     }
 }

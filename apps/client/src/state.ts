@@ -20,6 +20,8 @@ export type AgentEvent =
   | { type: "consentRequested"; request: number; technician: string }
   | { type: "connecting"; technician: string; control: boolean }
   | { type: "started"; technician: string; control: boolean }
+  /** The connection was cut, and the technician may come back without asking. */
+  | { type: "reconnecting"; technician: string }
   | { type: "finishing" }
   | { type: "ended"; reason: Reason }
   | { type: "serverUnreachable" };
@@ -46,6 +48,7 @@ export type ActiveState =
       technician: string | null;
       control: boolean;
     }
+  | { view: "active"; phase: "reconnecting"; technician: string | null }
   | { view: "active"; phase: "finishing" };
 export type EndedState = { view: "ended"; reason: Reason };
 export type OfflineState = { view: "offline" };
@@ -82,6 +85,8 @@ export function reduce(state: ClientState, event: AgentEvent, now: number): Clie
         technician: named(event.technician),
         control: event.control,
       };
+    case "reconnecting":
+      return { view: "active", phase: event.type, technician: named(event.technician) };
     case "finishing":
       return { view: "active", phase: "finishing" };
     case "ended":

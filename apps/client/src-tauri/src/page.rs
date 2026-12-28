@@ -24,6 +24,7 @@ pub enum PageEvent {
     ConsentRequested { request: u32, technician: String },
     Connecting { technician: String, control: bool },
     Started { technician: String, control: bool },
+    Reconnecting { technician: String },
     Finishing,
     Ended { reason: Reason },
     ServerUnreachable,
@@ -54,8 +55,18 @@ pub enum Reason {
 #[serde(rename_all = "camelCase")]
 pub struct NoticeEvent {
     pub technician: String,
-    pub connected: bool,
-    pub finishing: bool,
+    pub phase: Phase,
+}
+
+/// How far a session has got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Phase {
+    Connecting,
+    Connected,
+    /// The connection was cut, and the technician may come back.
+    Reconnecting,
+    Finishing,
 }
 
 // Written by hand so that neither the code nor the name reaches a log.
@@ -71,6 +82,7 @@ impl fmt::Debug for PageEvent {
             Self::ConsentRequested { .. } => "ConsentRequested(***)",
             Self::Connecting { .. } => "Connecting(***)",
             Self::Started { .. } => "Started(***)",
+            Self::Reconnecting { .. } => "Reconnecting(***)",
             Self::Finishing => "Finishing",
             Self::Ended { reason } => return write!(f, "Ended({reason:?})"),
             Self::ServerUnreachable => "ServerUnreachable",
@@ -82,8 +94,7 @@ impl fmt::Debug for NoticeEvent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NoticeEvent")
             .field("technician", &"***")
-            .field("connected", &self.connected)
-            .field("finishing", &self.finishing)
+            .field("phase", &self.phase)
             .finish()
     }
 }

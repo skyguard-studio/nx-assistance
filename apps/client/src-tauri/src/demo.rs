@@ -61,13 +61,23 @@ async fn pretend(
             };
             events.send(started).await.ok()?;
             reason = tokio::select! {
-                () = sleep(Duration::from_secs(5)), if end.is_some() => end?,
+                Some(reason) = by_itself(end, &events) => reason,
                 () = finished(&mut commands) => EndReason::ClientFinished,
             };
             sleep(Duration::from_secs(1)).await;
         }
         events.send(AgentEvent::Ended(reason)).await.ok()?;
     }
+}
+
+async fn by_itself(end: Option<EndReason>, events: &mpsc::Sender<AgentEvent>) -> Option<EndReason> {
+    let end = end?;
+    sleep(Duration::from_secs(5)).await;
+    if end == EndReason::ConnectionLost {
+        events.send(AgentEvent::Reconnecting).await.ok()?;
+        sleep(Duration::from_secs(10)).await;
+    }
+    Some(end)
 }
 
 async fn finished(commands: &mut mpsc::Receiver<AgentCommand>) {

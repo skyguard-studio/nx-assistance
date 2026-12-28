@@ -22,6 +22,7 @@ describe("each event leads to its view", () => {
     [asked, "consent"],
     [connecting, "active"],
     [started, "active"],
+    [{ type: "reconnecting", technician: "Ana" }, "active"],
     [{ type: "finishing" }, "active"],
     [{ type: "ended", reason: "technicianFinished" }, "ended"],
     [{ type: "serverUnreachable" }, "offline"],
@@ -67,6 +68,12 @@ it("a request without a name has none, not an empty one", () => {
   expect(after({ ...asked, technician: "" })).toMatchObject({ technician: null });
   expect(after({ ...asked, technician: "  " })).toMatchObject({ technician: null });
   expect(after(asked)).toEqual({ view: "consent", request: 7, technician: "Ana" });
+});
+
+it("a session that is cut may come back", () => {
+  const cut: AgentEvent = { type: "reconnecting", technician: "Ana" };
+  expect(after(started, cut)).toEqual({ view: "active", phase: "reconnecting", technician: "Ana" });
+  expect(after(started, cut, started)).toEqual(after(started));
 });
 
 it("a session goes from connecting to connected to finishing", () => {

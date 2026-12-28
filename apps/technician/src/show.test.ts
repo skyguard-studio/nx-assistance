@@ -133,6 +133,7 @@ describe("the session", () => {
     control: true,
     figures: null,
     notices: [],
+    reconnecting: false,
     finishing: false,
   };
   const notices = () => [...place.querySelectorAll(".notices p")].map((p) => p.textContent);
@@ -167,6 +168,24 @@ describe("the session", () => {
     show(session);
     expect(notices()).toEqual([]);
     expect(document.activeElement).toBe(screen);
+  });
+
+  it("says that it was cut in the place of the image, which keeps the focus", () => {
+    show({ ...session, figures: { rttMs: 34.6, fps: 29.8, relayed: false } });
+    screen.tabIndex = 0;
+    screen.focus();
+    show({ ...session, reconnecting: true });
+    const text = "Se cortó la conexión. Reintentando…";
+    expect(place.querySelector(".cut")!.textContent).toBe(text);
+    expect(place.querySelector<HTMLElement>(".cut")!.hidden).toBe(false);
+    // What it said of the connection is not so any more.
+    expect(place.querySelector(".bar")!.textContent).not.toMatch(/Directa|ms|fps/);
+    expect(document.activeElement).toBe(screen);
+    button("Finalizar")!.click();
+    expect(actions.finish).toHaveBeenCalledOnce();
+    show(session);
+    expect(place.querySelector<HTMLElement>(".cut")!.hidden).toBe(true);
+    expect(screen.parentElement!.textContent).toBe("");
   });
 
   it("is finished once", () => {

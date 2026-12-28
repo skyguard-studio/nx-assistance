@@ -8,7 +8,6 @@ export const activeView: View<ActiveState> = (state, actions) => {
     return element("section", "active", element("h1", "", es.active.finishing));
   }
   const connected = state.phase === "connected";
-  const title = connected ? es.active.connected : es.active.connecting;
   const finish = button(es.active.finish, "finish", "stop", () => {
     finish.disabled = true;
     actions.finish();
@@ -16,7 +15,7 @@ export const activeView: View<ActiveState> = (state, actions) => {
   const view = element(
     "section",
     connected ? "active connected" : "active",
-    element("h1", "", ...withName(title, state.technician)),
+    element("h1", "", ...withName(es.active[state.phase], state.technician)),
   );
   if (connected) {
     view.append(element("p", "", state.control ? es.active.control : es.active.viewOnly));

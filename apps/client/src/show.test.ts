@@ -178,6 +178,17 @@ describe("a session", () => {
     expect(place.textContent).toContain(es.active.viewOnly);
   });
 
+  it("says that it was cut, and can be finished then too", () => {
+    show({ view: "active", phase: "reconnecting", technician: "Ana" });
+    expect(place.querySelector("h1")!.textContent).toBe(
+      "Se cortó la conexión con Ana. Reintentando…",
+    );
+    // It is not so now.
+    expect(place.textContent).not.toContain("pantalla");
+    button(es.active.finish).click();
+    expect(actions.finish).toHaveBeenCalledOnce();
+  });
+
   it("is finished once", () => {
     show(active("connecting", true));
     button(es.active.finish).focus();

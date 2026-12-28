@@ -141,10 +141,12 @@ impl Desk {
         self.commands.try_recv().ok()
     }
 
-    /// The next one, which may come as late as the notice is given up.
+    /// The next one, which may come as late as the notice is given up. And a few
+    /// more looks at the notice, for whatever comes after it.
     async fn late_command(&mut self) -> Option<AgentCommand> {
         let patience = Duration::from_secs(11);
         let command = timeout(patience, self.commands.recv()).await.ok().flatten();
+        sleep(BEAT * 4).await;
         settle().await;
         command
     }
@@ -222,11 +224,10 @@ fn asked(request: u32) -> PageEvent {
     }
 }
 
-fn session(connected: bool, finishing: bool) -> Option<NoticeEvent> {
+fn session(phase: Phase) -> Option<NoticeEvent> {
     Some(NoticeEvent {
         technician: "Ana".into(),
-        connected,
-        finishing,
+        phase,
     })
 }
 
@@ -341,7 +342,7 @@ async fn a_request_is_shown_and_accepted() {
             control,
         };
         assert_eq!(desk.shows(), connecting);
-        assert_eq!(desk.notice_shows(), session(false, false));
+        assert_eq!(desk.notice_shows(), session(Phase::Connecting));
         // Twice is once.
         desk.accept(1).await;
         assert_eq!(desk.command(), None);
@@ -426,11 +427,10 @@ async fn the_notice_is_in_sight_from_accept_to_ended() {
         assert!(desk.notice_in_sight());
         assert!(matches!(desk.command(), Some(AgentCommand::Accept { .. })));
         desk.hear(started()).await;
-        assert_eq!(desk.notice_shows(), session(true, false));
+        assert_eq!(desk.notice_shows(), session(Phase::Connected));
 
-        // None of these belongs to a session, except the first.
+        // None of these belongs to a session.
         for event in [
-            AgentEvent::Reconnecting,
             AgentEvent::CodeInvalidated,
             AgentEvent::ServerUnreachable,
             requested(2),
@@ -452,7 +452,7 @@ async fn the_notice_is_in_sight_from_accept_to_ended() {
         desk.ask(Request::Finish).await;
         assert_eq!(desk.command(), Some(AgentCommand::Finish));
         assert!(desk.notice_in_sight(), "it is not over yet");
-        assert_eq!(desk.notice_shows(), session(true, true));
+        assert_eq!(desk.notice_shows(), session(Phase::Finishing));
 
         desk.hear(AgentEvent::Ended(reason)).await;
         assert!(!desk.notice_in_sight());
@@ -461,6 +461,45 @@ async fn the_notice_is_in_sight_from_accept_to_ended() {
         sleep(BEAT * 4).await;
         assert!(!desk.notice_in_sight(), "it came back");
     }
+}
+
+/// The technician may be back at any moment, without asking.
+#[tokio::test(start_paused = true)]
+async fn the_notice_stays_while_the_technician_comes_back() {
+    let mut desk = Desk::session().await;
+    let connected = desk.shows();
+    desk.hear(AgentEvent::Reconnecting).await;
+    let technician = String::from("Ana");
+    assert_eq!(desk.shows(), PageEvent::Reconnecting { technician });
+    assert_eq!(desk.notice_shows(), session(Phase::Reconnecting));
+    // Something hides it, and it comes back.
+    desk.windows.in_sight.store(false, SeqCst);
+    sleep(BEAT * 2).await;
+    settle().await;
+    assert!(desk.notice_in_sight());
+
+    desk.hear(started()).await;
+    assert_eq!(desk.shows(), connected);
+    assert_eq!(desk.notice_shows(), session(Phase::Connected));
+
+    // It can be finished meanwhile, and then it does not matter who comes back.
+    desk.hear(AgentEvent::Reconnecting).await;
+    desk.ask(Request::Finish).await;
+    assert_eq!(desk.command(), Some(AgentCommand::Finish));
+    desk.hear(started()).await;
+    desk.hear(AgentEvent::Reconnecting).await;
+    assert_eq!(desk.shows(), PageEvent::Finishing);
+    assert!(desk.notice_in_sight());
+    desk.hear(AgentEvent::Ended(EndReason::ClientFinished))
+        .await;
+    assert_eq!(desk.shows(), ended(Reason::ClientFinished));
+    assert!(!desk.notice_in_sight());
+
+    // Without a notice nobody comes back.
+    let mut desk = Desk::session().await;
+    desk.hear(AgentEvent::Reconnecting).await;
+    desk.windows.works.store(false, SeqCst);
+    assert_eq!(desk.late_command().await, Some(AgentCommand::Finish));
 }
 
 #[tokio::test(start_paused = true)]
@@ -709,6 +748,6 @@ fn neither_the_code_nor_the_name_is_in_debug() {
         display: CODE.into(),
         expires_in_ms: 1,
     };
-    let shown = format!("{code:?} {:?} {:?}", asked(1), session(true, false));
+    let shown = format!("{code:?} {:?} {:?}", asked(1), session(Phase::Connected));
     assert!(!shown.contains("4821") && !shown.contains("Ana"), "{shown}");
 }

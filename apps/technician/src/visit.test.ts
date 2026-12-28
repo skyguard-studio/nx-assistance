@@ -47,13 +47,17 @@ beforeEach(() => {
     connect: vi.fn(async () => ice),
     sendOffer: vi.fn(async () => ({ sdp: "the answer", control: true })),
     connected: vi.fn(),
+    lost: vi.fn(),
     imageFocus: vi.fn(),
     finish: vi.fn(),
     closed: vi.fn(),
   };
   visit = new Visit(rust as unknown as Rust, (event) => {
     events.push(event);
-    if (event.type === "connected") document.body.replaceChildren(visit.screen);
+    // As the page does: it is not moved when it comes back.
+    if (event.type === "connected" && !visit.screen.isConnected) {
+      document.body.replaceChildren(visit.screen);
+    }
   });
 });
 afterEach(() => vi.useRealTimers());
@@ -183,6 +187,105 @@ it("can be left at any moment, and what comes late does nothing", async () => {
   await going;
   expect(FakePeer.last.acceptAnswer).not.toHaveBeenCalled();
   expect(ended()).toHaveLength(2);
+});
+
+/** All the connections that the visit has made. */
+const peers = () => vi.mocked(ViewerPeer).mock.results.map((made) => made.value as FakePeer);
+
+it("comes back after a cut, with everything new and without asking", async () => {
+  const old = await connected();
+  visit.key({ scancode: 30, extended: false, down: true, repeat: false });
+  events.length = 0;
+  old.onState("lost");
+  // What the technician does is for this PC again, before anything else.
+  expect(rust.lost).toHaveBeenCalledOnce();
+  expect(old.close).toHaveBeenCalledOnce();
+  expect(rust.lost.mock.invocationCallOrder[0]).toBeLessThan(old.close.mock.invocationCallOrder[0]!);
+  expect(old.sent.at(-1)).toEqual(["input", { type: "releaseAll" }]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(said()).toEqual(["reconnecting"]);
+  const now = FakePeer.last;
+  expect(now).not.toBe(old);
+  expect(now.ice).toBe(ice);
+  expect(rust.connect).toHaveBeenCalledOnce();
+  expect(now.acceptAnswer).toHaveBeenCalledExactlyOnceWith("the answer");
+
+  now.onState("connected");
+  expect(events.at(-1)).toEqual({ type: "connected", control: true });
+  expect(rust.connected).toHaveBeenCalledTimes(2);
+  // The image has had the focus all along, so nothing else would say it.
+  expect(rust.imageFocus.mock.calls).toEqual([[true], [true]]);
+  visit.key({ scancode: 31, extended: false, down: true, repeat: false });
+  expect(now.sent).toEqual([["input", { type: "key", scancode: 31, extended: false, down: true }]]);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(ended()).toEqual([]);
+  // Whoever hears of the focus is there only once.
+  visit.screen.blur();
+  expect(rust.imageFocus).toHaveBeenCalledTimes(3);
+
+  // As many times as it takes.
+  now.onState("lost");
+  expect(rust.lost).toHaveBeenCalledTimes(2);
+});
+
+it("tries again every 8 s, and gives up at 30", async () => {
+  (await connected()).onState("lost");
+  await vi.advanceTimersByTimeAsync(7999);
+  expect(peers()).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(peers()).toHaveLength(3);
+  expect(peers()[1]!.close).toHaveBeenCalledOnce();
+  // One that fails by itself waits for its turn too.
+  FakePeer.last.onState("lost");
+  expect(peers()).toHaveLength(3);
+  await vi.advanceTimersByTimeAsync(21_999);
+  expect(peers()).toHaveLength(5);
+  expect(ended()).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(ended()).toEqual([{ type: "ended", reason: "connectionLost" }]);
+  expect(rust.finish).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(peers()).toHaveLength(5);
+  expect(peers().every((peer) => peer.close.mock.calls.length === 1)).toBe(true);
+});
+
+it("ignores what comes for an attempt that it has given up", async () => {
+  let give!: (value: unknown) => void;
+  (await connected()).onState("lost");
+  rust.sendOffer.mockImplementationOnce(() => new Promise((resolve) => (give = resolve)));
+  const old = FakePeer.last;
+  await vi.advanceTimersByTimeAsync(8000);
+  give({ sdp: "an old answer", control: true });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(old.acceptAnswer).not.toHaveBeenCalled();
+  expect(ended()).toEqual([]);
+});
+
+it("ends while it comes back, if Rust says why", async () => {
+  (await connected()).onState("lost");
+  rust.sendOffer.mockRejectedValueOnce("clientFinished");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(ended()).toEqual([{ type: "ended", reason: "clientFinished" }]);
+});
+
+it("does not come back once the technician is leaving", async () => {
+  const peer = await connected();
+  peer.sayGoodbye.mockImplementation(() => new Promise(() => {}));
+  void visit.finish();
+  // The client's PC may close it before the goodbye is over.
+  peer.onState("lost");
+  expect(ended()).toEqual([{ type: "ended", reason: "cancelled" }]);
+  expect(peers()).toHaveLength(1);
+});
+
+it("can be left while it comes back", async () => {
+  (await connected()).onState("lost");
+  await vi.advanceTimersByTimeAsync(0);
+  await visit.finish();
+  expect(ended()).toEqual([{ type: "ended", reason: "cancelled" }]);
+  expect(rust.finish).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(peers()).toHaveLength(2);
 });
 
 it("tells what the client's PC says of its screen", async () => {

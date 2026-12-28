@@ -6,6 +6,11 @@ import type { SessionState } from "../state";
 /** The image, and under it, never over it, the notices and the bar. */
 export function sessionView(actions: Actions, screen: HTMLVideoElement): View<SessionState> {
   screen.ariaLabel = es.session.screen;
+  // In the place of the image, while there is none.
+  const cut = element("div", "cut", element("span", "spinner"));
+  const why = element("p", "");
+  cut.append(why);
+  cut.role = "status";
   const notices = element("div", "notices");
   notices.role = "status";
   const way = element("span", "");
@@ -17,14 +22,15 @@ export function sessionView(actions: Actions, screen: HTMLVideoElement): View<Se
   bar.append(element("span", "test-build", es.testBuild), finish);
 
   return {
-    root: element("div", "session", element("div", "screen", screen), notices, bar),
+    root: element("div", "session", element("div", "screen", screen, cut), notices, bar),
     update: (state) => {
       const { figures } = state;
-      if (figures) {
-        write(way, figures.relayed ? es.session.relayed : es.session.direct);
-        write(rtt, es.session.rtt.replace("{n}", String(Math.round(figures.rttMs))));
-        write(fps, es.session.fps.replace("{n}", String(Math.round(figures.fps))));
-      }
+      cut.hidden = !state.reconnecting;
+      write(why, state.reconnecting ? es.session.reconnecting : "");
+      const rounded = (text: string, n: number) => text.replace("{n}", String(Math.round(n)));
+      write(way, figures ? (figures.relayed ? es.session.relayed : es.session.direct) : "");
+      write(rtt, figures ? rounded(es.session.rtt, figures.rttMs) : "");
+      write(fps, figures ? rounded(es.session.fps, figures.fps) : "");
       viewOnly.hidden = state.control;
       finish.disabled = state.finishing;
       const texts = state.notices.map((notice) => es.session.notice[notice]);

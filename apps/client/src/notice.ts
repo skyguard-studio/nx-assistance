@@ -3,7 +3,10 @@ import { element, withName } from "./dom";
 import es from "./i18n/es.json";
 
 /** The same as `NoticeEvent` in `src-tauri/src/page.rs`. Without a session, `null`. */
-type NoticeEvent = { technician: string; connected: boolean; finishing: boolean };
+type NoticeEvent = {
+  technician: string;
+  phase: "connecting" | "connected" | "reconnecting" | "finishing";
+};
 
 const who = document.getElementById("who")!;
 const finish = document.getElementById("finish") as HTMLButtonElement;
@@ -21,12 +24,12 @@ addEventListener("keydown", (event) => event.preventDefault(), { capture: true }
 
 const events = new Channel<NoticeEvent | null>();
 events.onmessage = (session) => {
-  finish.disabled = !session || session.finishing;
+  finish.disabled = !session || session.phase === "finishing";
   if (!session) return who.replaceChildren();
-  const text = session.connected ? es.active.connected : es.active.connecting;
-  const parts = session.finishing
-    ? [es.active.finishing]
-    : withName(text, session.technician.trim() || null);
+  const { phase, technician } = session;
+  // What the window says of a cut does not fit here.
+  const text = es.active[phase === "reconnecting" ? "reconnectingNotice" : phase];
+  const parts = phase === "finishing" ? [text] : withName(text, technician.trim() || null);
   // Only the name is cut if there is no room, so each part goes apart.
   who.replaceChildren(
     ...parts

@@ -284,24 +284,31 @@ fn a_frame_tells_which_places_of_the_screen_changed() {
     let of_window = Places::touched(x, y, physical_size());
     let started = Instant::now();
     let mut least = Places::ALL;
-    let mut frames = 0;
+    let mut seen = 0;
     for colour in [RED, BLUE].into_iter().cycle() {
         if started.elapsed() > 2 * SECOND {
             break;
         }
         window.paint(colour);
-        let event = capturer.next(Duration::from_millis(50)).unwrap();
-        if let CaptureEvent::Frame { frame, changed } = event
-            && window_colour(&frame) == colour
-        {
-            assert!(changed | of_window == changed);
-            frames += 1;
-            if changed.count() < least.count() {
-                least = changed;
+        // The first frames may be from before.
+        let mut changes = Places::default();
+        loop {
+            assert!(started.elapsed() < 5 * SECOND, "{colour:?} is not seen");
+            let event = capturer.next(Duration::from_millis(50)).unwrap();
+            if let CaptureEvent::Frame { frame, changed } = event {
+                changes = changes | changed;
+                if window_colour(&frame) == colour {
+                    break;
+                }
             }
         }
+        assert!(changes | of_window == changes);
+        seen += 1;
+        if changes.count() < least.count() {
+            least = changes;
+        }
     }
-    println!("{frames} frames; {of_window:?} and at least {least:?}");
+    println!("{seen} colours; {of_window:?} and at least {least:?}");
     // Something else may be moving on the screen, but not all the time.
     assert!(least == of_window);
 }

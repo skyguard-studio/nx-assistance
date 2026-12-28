@@ -16,7 +16,7 @@ function Get-BuildJobs {
 }
 
 # $Command is a line for cmd.exe. Its paths need their own quotes.
-function Start-Part {
+function New-Part {
     param(
         [Parameter(Mandatory)] [string] $Name,
         [Parameter(Mandatory)] [int] $Seconds,
@@ -38,16 +38,21 @@ function Start-Part {
     foreach ($key in $Variables.Keys) {
         $info.EnvironmentVariables[$key] = $Variables[$key]
     }
-    $part = [pscustomobject]@{
+    return [pscustomobject]@{
         Name    = $Name
         Seconds = $Seconds
         Log     = $log
-        Process = [System.Diagnostics.Process]::Start($info)
-        Clock   = [System.Diagnostics.Stopwatch]::StartNew()
+        Info    = $info
+        Process = $null
+        Clock   = $null
         Failure = $null
     }
-    $null = $RunningParts.Add($part)
-    return $part
+}
+
+function Start-Part($Part) {
+    $Part.Process = [System.Diagnostics.Process]::Start($Part.Info)
+    $Part.Clock = [System.Diagnostics.Stopwatch]::StartNew()
+    $null = $RunningParts.Add($Part)
 }
 
 # With everything that it has started.
@@ -64,13 +69,17 @@ function Stop-AllParts {
     foreach ($part in @($RunningParts)) { Stop-Part $part }
 }
 
-# Tells how each one ends, with the end of its output if it is badly, and gives
-# back those that failed.
-function Wait-Parts([object[]] $Parts) {
-    $pending = New-Object System.Collections.ArrayList (, $Parts)
-    while ($pending.Count -gt 0) {
-        Start-Sleep -Milliseconds 200
-        foreach ($part in @($pending)) {
+# Runs them in this order, at most $AtOnce at the same time. Tells how each one
+# ends, with the end of its output if it is badly, and gives back those that
+# failed.
+function Invoke-Parts([object[]] $Parts, [int] $AtOnce = 16) {
+    $waiting = New-Object System.Collections.Queue (, $Parts)
+    while ($waiting.Count + $RunningParts.Count -gt 0) {
+        while ($waiting.Count -gt 0 -and $RunningParts.Count -lt $AtOnce) {
+            Start-Part $waiting.Dequeue()
+        }
+        Start-Sleep -Milliseconds 100
+        foreach ($part in @($RunningParts)) {
             $took = $part.Clock.Elapsed.TotalSeconds
             if ($part.Process.HasExited) {
                 if ($part.Process.ExitCode -ne 0) {
@@ -82,10 +91,10 @@ function Wait-Parts([object[]] $Parts) {
                 continue
             }
             Stop-Part $part
-            $pending.Remove($part)
             if ($part.Failure) {
                 Write-Host ('  FALLA  {0} ({1:0} s): {2}' -f $part.Name, $took, $part.Failure) -ForegroundColor Red
-                Get-Content $part.Log -Encoding UTF8 -Tail 60 | ForEach-Object { Write-Host "         $_" }
+                Get-Content $part.Log -Encoding UTF8 | Where-Object { -not $_.StartsWith('{"reason":') } |
+                    Select-Object -Last 60 | ForEach-Object { Write-Host "         $_" }
                 Write-Host "         Completo en $($part.Log)"
             } else {
                 Write-Host ('  bien   {0} ({1:0} s)' -f $part.Name, $took)

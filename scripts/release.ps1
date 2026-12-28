@@ -35,7 +35,7 @@ $programs = [ordered]@{
 }
 
 function Test-Parts([object[]] $Parts) {
-    if (Wait-Parts $Parts) { throw 'No se pudo: dist\ no tiene programas nuevos.' }
+    if (Invoke-Parts $Parts) { throw 'No se pudo: dist\ no tiene programas nuevos.' }
 }
 
 try {
@@ -47,13 +47,13 @@ try {
     }
 
     Write-Host 'Las páginas y el servidor'
-    $parts = foreach ($app in 'client', 'technician') {
+    $parts = @(foreach ($app in 'client', 'technician') {
         $folder = Join-Path $Root "apps\$app"
         $install = if (Test-Path (Join-Path $folder 'node_modules')) { '' } else { 'npm ci && ' }
-        Start-Part "paginas-$app" 300 "${install}npm run check && npm run build" -Folder $folder
-    }
+        New-Part "paginas-$app" 300 "${install}npm run check && npm run build" -Folder $folder
+    })
     # Rust brings its own linker, and this server needs no compiler of C.
-    $parts += Start-Part 'servidor-linux' 900 "cargo build --release --locked -p nx-server --target $linux" -Variables @{
+    $parts += New-Part 'servidor-linux' 900 "cargo build --release --locked -p nx-server --target $linux" -Variables @{
         CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER = 'rust-lld'
     }
     Test-Parts $parts
@@ -61,7 +61,7 @@ try {
     # After the pages, which go inside them. The feature is what the command line
     # of Tauri asks for in a release.
     Write-Host 'Las aplicaciones'
-    Test-Parts (Start-Part 'aplicaciones' 1500 'cargo build --release --locked -p nx-client -p nx-technician --features tauri/custom-protocol' -Variables @{
+    Test-Parts (New-Part 'aplicaciones' 1500 'cargo build --release --locked -p nx-client -p nx-technician --features tauri/custom-protocol' -Variables @{
         NX_SERVER = $Server
     })
 

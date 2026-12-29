@@ -248,6 +248,14 @@ impl Grip<'_> {
         if state.panicked {
             return Err(EndReason::InputUnavailable);
         }
+        // After a cut of some seconds, all that the wheel turned arrives at once.
+        // What is left out takes no place from keys and buttons, and without it
+        // the movements come in a row: the last one stays, which is where the
+        // next button goes.
+        let is_wheel = matches!(event, InputEvent::Wheel { .. });
+        if is_wheel && state.waiting.len() > MAX_WAITING_INPUT / 2 {
+            return Ok(());
+        }
         let is_move = |event: &InputEvent| matches!(event, InputEvent::MouseMove { .. });
         // Only the last position matters, if nothing happens in between.
         if is_move(&event)
@@ -447,6 +455,36 @@ mod tests {
         drop(grip);
         strings.order(Order::Return);
         assert_eq!(strings.call(), InputEvent::ReleaseAll);
+    }
+
+    /// All of it arrives at once after a cut of some seconds.
+    #[test]
+    fn turning_the_wheel_is_never_too_much() {
+        const TURN: InputEvent = InputEvent::Wheel { dx: 0, dy: -120 };
+        let (mut hands, strings) = puppet();
+        let mut grip = hands.grab().unwrap();
+        let shared = grip.hands.shared.clone();
+        let waiting = || Vec::from(shared.state().waiting.clone());
+        grip.apply(key(0)).unwrap();
+        strings.call();
+        for x in 0..1_000 {
+            grip.apply(move_to(x)).unwrap();
+            grip.apply(TURN).unwrap();
+        }
+        let turns = waiting().iter().filter(|e| **e == TURN).count();
+        assert_eq!(turns, MAX_WAITING_INPUT / 4, "some of them count");
+        // The rest is done, and each button where it has to be.
+        for x in [2_000, 3_000] {
+            for event in [move_to(1), TURN, move_to(x), CLICK, TURN, key(1)] {
+                grip.apply(event).unwrap();
+            }
+        }
+        let expected = [move_to(2_000), CLICK, key(1), move_to(3_000), CLICK, key(1)];
+        assert!(waiting().ends_with(&expected));
+        // And too much of that is still too much.
+        let keys = (0..MAX_WAITING_INPUT).map(|_| grip.apply(key(2)));
+        assert!(keys.collect::<Result<Vec<_>, _>>().is_err());
+        drop(strings);
     }
 
     #[tokio::test(start_paused = true)]

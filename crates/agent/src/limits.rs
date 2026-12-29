@@ -46,5 +46,5 @@ pub const MAX_NAME: usize = 64;
 /// Commands and events that may wait between the app and the session.
 pub const MAX_APP_QUEUE: usize = 32;
 /// Events that may wait for the mouse and the keyboard: some 10 s of somebody
-/// who types fast.
+/// who types fast. The wheel does not turn any more once there is half as many.
 pub const MAX_WAITING_INPUT: usize = 256;

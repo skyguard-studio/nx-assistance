@@ -210,7 +210,7 @@ for nombre in "$SITIO" "$RELE"; do
 done
 ```
 
-- **No aparece nada, o dice `connect`:** no se pudo conectar. Comprobá que los dos anden, con `systemctl is-active nginx coturn`, que el nombre apunte a la IP del servidor y que el puerto 443 esté abierto.
+- **No aparece nada, o dice `connect` o `Name or service not known`:** no se pudo conectar. Comprobá que los dos anden, con `systemctl is-active nginx coturn`, que el nombre apunte a la IP del servidor y que el puerto 443 esté abierto.
 - **Dice `verify error`:** el certificado no es el de ese nombre. Repetí los pasos 5 y 7.
 - **Dice `alert`:** nginx no conoce ese nombre. Repetí el paso 7.
 

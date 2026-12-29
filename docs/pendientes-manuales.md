@@ -20,7 +20,7 @@ Si algo no pasa como dice, anotá el paso, la hora y lo que se leía en cada pan
   - **Qué tiene que pasar:** la del cliente muestra un código de 12 números en unos segundos. La tuya pide el código del cliente.
 - [ ] **2. Conectar** (3 min)
   - **Qué hacer:** escribí el código y tocá "Conectar". En la del cliente, tocá "Aceptar". Si Windows pregunta por el firewall en cualquiera de las dos, tocá "Cancelar" y anotalo.
-  - **Qué tiene que pasar:** el cliente ve tu nombre antes de aceptar. En menos de 10 segundos ves su pantalla, nítida, y él ve un aviso con tu nombre y "Finalizar". Abajo de la imagen dice "Directa" o "Por relé", los milisegundos y las imágenes por segundo: anotalos.
+  - **Qué tiene que pasar:** el cliente ve tu nombre antes de aceptar. En menos de 10 segundos ves su pantalla, nítida, y él ve un aviso con tu nombre y "Finalizar". Abajo de la imagen dice "Directa", los milisegundos y las imágenes por segundo: anotalos. "Por relé", acá y hasta el paso 10, es una falla: anotala.
 - [ ] **3. Escribir** (3 min)
   - **Qué hacer:** desde tu PC, abrí el Bloc de notas del cliente y escribí `ñ Ñ á é ü ¿ @ # \ €`. Dejá apretada una letra dos segundos. Seleccioná con Mayús y las flechas, copiá con Ctrl+C y pegá con Ctrl+V. Arrastrá la ventana.
   - **Qué tiene que pasar:** sale lo mismo que con el teclado de esa PC. El mouse va donde lo llevás, sin sentirse pesado.
@@ -38,7 +38,7 @@ Si algo no pasa como dice, anotá el paso, la hora y lo que se leía en cada pan
   - **Qué tiene que pasar:** el aviso siempre se ve entero y encima de todo, y lo que escribís sigue llegando. Al finalizar, la imagen se va en el momento. El cliente lee "Finalizaste la sesión." y vos "El cliente finalizó la sesión.".
 - [ ] **8. Un corte de 10 segundos** (3 min)
   - **Qué hacer:** pedí un código nuevo y conectate otra vez. En la PC del cliente, apagá el wifi, contá 10 y prendelo.
-  - **Qué tiene que pasar:** los dos leen "Reintentando…" y vos no ves más la imagen vieja. Vuelve sola, sin que el cliente acepte de nuevo, y podés seguir escribiendo. Anotá cuánto tardó.
+  - **Qué tiene que pasar:** los dos leen "Reintentando…" y vos no ves más la imagen vieja. Vuelve sola y "Directa", sin que el cliente acepte de nuevo, y podés seguir escribiendo. Anotá cuánto tardó.
 - [ ] **9. Un corte de un minuto** (3 min)
   - **Qué hacer:** en la misma sesión, apagá el wifi de la PC del cliente un minuto entero y prendelo.
   - **Qué tiene que pasar:** a los 30 segundos terminan las dos. Vos leés "Se perdió la conexión con la PC del cliente." y él "Se perdió la conexión con el técnico. Revisá tu internet y pedí un código nuevo.". Al volver el wifi no vuelve la imagen, y con un código nuevo te podés conectar.
@@ -57,7 +57,7 @@ Si algo no pasa como dice, anotá el paso, la hora y lo que se leía en cada pan
     ```powershell
     Remove-NetFirewallRule -DisplayName 'Prueba NX'
     ```
-  - **Qué tiene que pasar:** las dos sesiones conectan. La primera puede decir "Directa" o "Por relé", según las redes; anotalo. La segunda dice "Por relé", y se puede trabajar aunque responda más lento.
+  - **Qué tiene que pasar:** las dos sesiones conectan. La primera puede decir "Directa" o "Por relé", y las dos están bien; anotalo. La segunda dice "Por relé", y se puede trabajar aunque responda más lento.
 - [ ] **12. Terminar desde tu lado, y que no quede nada** (2 min)
   - **Qué hacer:** con una sesión, tocá "Finalizar" en tu ventana. Cerrá las dos aplicaciones. En la PC del cliente, pegá `%TEMP%` en la barra del Explorador y buscá una carpeta `nx-assistance`. Usá un rato los dos teclados. Volvé a abrir la tuya.
   - **Qué tiene que pasar:** el cliente lee "El técnico finalizó la sesión.". La carpeta no está, y los teclados andan como siempre. Tu aplicación no vuelve a pedir la clave.

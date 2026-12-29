@@ -40,5 +40,9 @@ name = "host"
 required-features = ["test-net"]
 
 [[test]]
+name = "public_address"
+required-features = ["test-net"]
+
+[[test]]
 name = "relay"
 required-features = ["test-net"]

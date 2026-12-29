@@ -2,23 +2,29 @@
 //! address in a relay if there is one.
 //!
 //! Packets are told apart by their local address, and that of the relay is one
-//! more.
+//! more. The address that others see a socket with is not: what is sent there
+//! arrives at the socket like the rest.
 
 use std::future::poll_fn;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use if_addrs::{IfAddr, Interface};
 use nx_protocol::IceServer;
 use tokio::io::ReadBuf;
 use tokio::net::UdpSocket;
+use tokio::time::{Instant, sleep_until};
 
 use crate::TransportError;
-use crate::relay::{RelayPath, Trust, allocate_any};
+use crate::relay::{Question, RelayPath, Trust, allocate_any, mirror};
 
 /// More than any packet that fits in an Ethernet frame.
 pub(crate) const LARGEST_PACKET: usize = 2048;
+/// The question about the address that others see may get lost, and so may its
+/// answer. It is asked again after this, then after twice as much...
+const ASK_AGAIN: Duration = Duration::from_millis(50);
 
 // What Windows reports about a single packet, sent or received. The socket
 // still works.
@@ -53,10 +59,13 @@ pub(crate) struct Sockets {
 impl Sockets {
     /// Binds a socket to every usable address of this PC, and asks the relays
     /// for one. The relay is only a backup: if it fails, there is none.
+    /// Meanwhile it finds out the addresses that others see.
     pub(crate) async fn open(ice: &[IceServer]) -> Result<Self, TransportError> {
+        let mut direct = Direct::open(&local_addresses()?).await?;
+        let relay = open_relay(ice, Trust::default(), &mut direct).await;
         Ok(Self {
-            direct: Direct::open(&local_addresses()?).await?,
-            relay: open_relay(ice, Trust::default()).await,
+            direct,
+            relay,
             relay_first: false,
             #[cfg(feature = "test-net")]
             simulation: Simulation::new(crate::TestNet::default()),
@@ -80,16 +89,22 @@ impl Sockets {
         let trust = Trust {
             authority: net.relay_ca,
         };
+        let relay = open_relay(ice, trust, &mut direct).await;
         Ok(Self {
             direct,
-            relay: open_relay(ice, trust).await,
+            relay,
             relay_first: false,
             simulation: Simulation::new(net),
         })
     }
 
     pub(crate) fn addresses(&self) -> impl Iterator<Item = SocketAddr> + '_ {
-        self.direct.sockets.iter().map(|(address, _)| *address)
+        self.direct.addresses()
+    }
+
+    /// The addresses that others see, with that of this PC behind each.
+    pub(crate) fn public(&self) -> &[(SocketAddr, SocketAddr)] {
+        &self.direct.public
     }
 
     /// The address in the relay, and that of this PC that it is reached from.
@@ -163,12 +178,39 @@ impl Sockets {
     }
 }
 
-async fn open_relay(ice: &[IceServer], trust: Trust) -> Option<RelayPath> {
-    RelayPath::new(allocate_any(ice, trust).await.ok()?)
+/// While it waits for the relay, the sockets find out the addresses that others
+/// see. A relay takes several answers to be ready and this is only one, so
+/// nobody waits any longer for it.
+async fn open_relay(ice: &[IceServer], trust: Trust, direct: &mut Direct) -> Option<RelayPath> {
+    let relay = allocate_any(ice, trust);
+    tokio::pin!(relay);
+    let relay = tokio::select! {
+        relay = &mut relay => relay,
+        () = direct.find_public(ice) => relay.await,
+    };
+    RelayPath::new(relay.ok()?)
+}
+
+/// Whether it is any use to say that others see `base` with that address. The
+/// relay is not trusted.
+fn is_worth_saying(public: SocketAddr, base: SocketAddr) -> bool {
+    let IpAddr::V4(ip) = public.ip() else {
+        return false;
+    };
+    public != base
+        && public.port() != 0
+        && !ip.is_unspecified()
+        && !ip.is_multicast()
+        && !ip.is_broadcast()
+        // From this same PC, as in the tests, it is as good as any other.
+        && (!ip.is_loopback() || base.ip().is_loopback())
 }
 
 struct Direct {
     sockets: Vec<(SocketAddr, UdpSocket)>,
+    /// Addresses that others see, if they are not those of the sockets, and the
+    /// socket behind each.
+    public: Vec<(SocketAddr, SocketAddr)>,
     /// The one to look at first, so that a busy socket does not hide the rest.
     first: usize,
     buffer: Box<[u8; LARGEST_PACKET]>,
@@ -188,9 +230,58 @@ impl Direct {
         }
         Ok(Self {
             sockets,
+            public: Vec::new(),
             first: 0,
             buffer: Box::new([0; LARGEST_PACKET]),
         })
+    }
+
+    /// Asks a relay which address it sees each socket with. It ends when all of
+    /// them know, and what it has found by then stays if it is dropped before.
+    async fn find_public(&mut self, ice: &[IceServer]) {
+        let ipv4 = self.addresses().filter(SocketAddr::is_ipv4);
+        let mut waiting: Vec<_> = ipv4.map(|base| (base, Question::new())).collect();
+        if waiting.is_empty() {
+            return;
+        }
+        let Some(server) = mirror(ice).await else {
+            return;
+        };
+        let mut ask_at = Instant::now();
+        let mut again_in = ASK_AGAIN;
+        while !waiting.is_empty() {
+            tokio::select! {
+                arrival = poll_fn(|cx| self.poll_receive(cx)) => {
+                    let packet = match arrival {
+                        Some(Arrival::Packet(packet)) if packet.source == server => packet,
+                        // Nobody else has anything to say yet.
+                        Some(_) => continue,
+                        None => return,
+                    };
+                    let answered = waiting.iter().enumerate().find_map(|(n, (base, question))| {
+                        let public = question.answer(&packet.contents)?;
+                        (*base == packet.destination).then_some((n, public))
+                    });
+                    if let Some((n, public)) = answered {
+                        let (base, _) = waiting.swap_remove(n);
+                        if is_worth_saying(public, base) {
+                            self.public.push((public, base));
+                        }
+                    }
+                }
+                () = sleep_until(ask_at) => {
+                    for (base, question) in &waiting {
+                        self.send(*base, server, &question.message);
+                    }
+                    ask_at += again_in;
+                    again_in *= 2;
+                }
+            }
+        }
+    }
+
+    fn addresses(&self) -> impl Iterator<Item = SocketAddr> + '_ {
+        self.sockets.iter().map(|(address, _)| *address)
     }
 
     fn send(&self, source: SocketAddr, to: SocketAddr, contents: &[u8]) {
@@ -449,6 +540,31 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         let first = [next(&mut direct).await, next(&mut direct).await];
         assert!(first.iter().any(|a| matches!(a, Arrival::Packet(_))));
+    }
+
+    #[test]
+    fn only_a_new_address_that_makes_sense_is_worth_saying() {
+        let is = |public: &str, base: &str| {
+            is_worth_saying(public.parse().unwrap(), base.parse().unwrap())
+        };
+        let base = "192.168.1.5:50000";
+        // The relay may be in the same network as this PC, or its provider's.
+        for public in ["203.0.113.7:4321", "192.168.1.5:50001", "100.64.0.9:1"] {
+            assert!(is(public, base), "{public}");
+        }
+        for public in [
+            base,
+            "0.0.0.0:4321",
+            "127.0.0.1:4321",
+            "224.0.0.1:4321",
+            "255.255.255.255:4321",
+            "203.0.113.7:0",
+            "[2001:db8::1]:4321",
+            "[::ffff:203.0.113.7]:4321",
+        ] {
+            assert!(!is(public, base), "{public}");
+        }
+        assert!(is("127.0.0.1:4321", "127.0.0.1:50000"));
     }
 
     #[test]

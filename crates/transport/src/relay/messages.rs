@@ -1,11 +1,15 @@
 //! What travels between this PC and the relay: STUN messages and ChannelData.
 //! None of it is trusted.
 
+use std::net::SocketAddr;
+
+use stun::agent::TransactionId;
 use stun::attributes::ATTR_CHANNEL_NUMBER;
 use stun::message::{
-    CLASS_INDICATION, CLASS_REQUEST, Getter, METHOD_CHANNEL_BIND, METHOD_DATA, METHOD_REFRESH,
-    Message, is_message,
+    BINDING_REQUEST, BINDING_SUCCESS, CLASS_INDICATION, CLASS_REQUEST, Getter, METHOD_CHANNEL_BIND,
+    METHOD_DATA, METHOD_REFRESH, Message, is_message,
 };
+use stun::xoraddr::XorMappedAddress;
 use turn::proto::chandata::ChannelData;
 use turn::proto::data::Data;
 use turn::proto::peeraddr::PeerAddress;
@@ -131,6 +135,36 @@ pub(super) fn requested_channel(message: &[u8]) -> Option<u16> {
     value
         .first_chunk()
         .map(|number| u16::from_be_bytes(*number))
+}
+
+/// Asks a relay which address it sees this PC with. It needs no credentials.
+pub(crate) struct Question {
+    pub(crate) message: Vec<u8>,
+    transaction: TransactionId,
+}
+
+impl Question {
+    pub(crate) fn new() -> Self {
+        let transaction = TransactionId::new();
+        let mut message = Message::new();
+        let built = message.build(&[Box::new(transaction), Box::new(BINDING_REQUEST)]);
+        built.expect("it has nothing that may be too long");
+        Self {
+            message: message.raw,
+            transaction,
+        }
+    }
+
+    /// What it says, if it is an answer to this question.
+    pub(crate) fn answer(&self, message: &[u8]) -> Option<SocketAddr> {
+        let message = decode(message)?;
+        if message.typ != BINDING_SUCCESS || message.transaction_id != self.transaction {
+            return None;
+        }
+        let mut seen = XorMappedAddress::default();
+        seen.get_from(&message).ok()?;
+        Some(SocketAddr::new(seen.ip, seen.port))
+    }
 }
 
 fn decode(raw: &[u8]) -> Option<Message> {

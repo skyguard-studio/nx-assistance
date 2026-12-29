@@ -520,6 +520,13 @@ impl<'a> Connection<'a> {
                 rtc.add_local_candidate(candidate);
             }
         }
+        // The packets leave from its base all the same. It is for the technician,
+        // who has to send something there for both routers to let the other in.
+        for (address, base) in sockets.public() {
+            if let Ok(candidate) = Candidate::server_reflexive(*address, *base, "udp") {
+                rtc.add_local_candidate(candidate);
+            }
+        }
         let mut relays = relays_in(&offer);
         if let Some((address, base)) = sockets.relay()
             && let Ok(candidate) = Candidate::relayed(address, base, "udp")

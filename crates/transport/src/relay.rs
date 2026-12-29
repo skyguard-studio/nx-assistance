@@ -26,6 +26,7 @@ use turn::client::{Client, ClientConfig};
 use webrtc_util::Conn;
 
 use crate::TransportError;
+pub(crate) use messages::Question;
 use messages::Verdict;
 pub(crate) use path::RelayPath;
 use tls::Tls;
@@ -114,6 +115,18 @@ pub(crate) async fn allocate_any(
         release(result.ok());
     }
     best.ok_or(failure)
+}
+
+/// Who can tell which address this PC is seen with: the first of the relays by
+/// UDP, which are STUN servers too. Only by IPv4, as with IPv6 it is its own.
+pub(crate) async fn mirror(servers: &[IceServer]) -> Option<SocketAddr> {
+    let route = servers
+        .iter()
+        .flat_map(routes)
+        .find(|route| !route.secure)?;
+    let name = (route.host.as_str(), route.port);
+    let mut addresses = tokio::net::lookup_host(name).await.ok()?;
+    addresses.find(SocketAddr::is_ipv4)
 }
 
 fn release(relay: Option<Relay>) {

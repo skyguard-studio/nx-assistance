@@ -1,5 +1,6 @@
 //! A technician made with a second `str0m`, and a pretend encoder.
 
+use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use nx_media::EncodedFrame;
@@ -29,6 +30,8 @@ pub struct ReceivedFrame {
     /// It is a keyframe or follows the last one that could be decoded.
     pub decodable: bool,
 }
+
+type Public<'a> = Box<dyn FnOnce(SocketAddr) -> SocketAddr + Send + 'a>;
 
 pub struct Technician {
     rtc: Rtc,
@@ -64,12 +67,19 @@ fn base_config() -> RtcConfig {
 
 impl Technician {
     pub async fn new() -> (Self, String) {
-        Self::with(base_config(), &[]).await
+        Self::with(base_config(), &[], None).await
+    }
+
+    /// One that others see with another address, which `public` gives from its
+    /// own: it is behind a router.
+    #[allow(dead_code, reason = "only the tests with routers use it")]
+    pub async fn behind(public: impl FnOnce(SocketAddr) -> SocketAddr + Send) -> (Self, String) {
+        Self::with(base_config(), &[], Some(Box::new(public))).await
     }
 
     /// Opens other channels besides the three expected ones.
     pub async fn with_channels(labels: &[&str]) -> (Self, String) {
-        Self::with(base_config(), labels).await
+        Self::with(base_config(), labels, None).await
     }
 
     /// Somebody who has read that offer, and can take the place of whoever made
@@ -84,10 +94,10 @@ impl Technician {
             pass: value("a=ice-pwd:"),
         };
         let config = base_config().set_local_ice_credentials(credentials);
-        Self::with(config, &[]).await.0
+        Self::with(config, &[], None).await.0
     }
 
-    async fn with(config: RtcConfig, extra: &[&str]) -> (Self, String) {
+    async fn with(config: RtcConfig, extra: &[&str], public: Option<Public<'_>>) -> (Self, String) {
         let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         socket.set_nonblocking(true).unwrap();
         let same_address = socket.try_clone().unwrap();
@@ -95,6 +105,10 @@ impl Technician {
         let mut rtc = config.build(Instant::now());
         let address = socket.local_addr().unwrap();
         rtc.add_local_candidate(Candidate::host(address, "udp").unwrap());
+        if let Some(public) = public {
+            let seen = Candidate::server_reflexive(public(address), address, "udp");
+            rtc.add_local_candidate(seen.unwrap());
+        }
 
         let mut changes = rtc.sdp_api();
         changes.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);

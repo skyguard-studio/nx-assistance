@@ -24,7 +24,7 @@ Es la primera de cinco: ver la pantalla y controlar el mouse y el teclado con un
 | `deploy` | Cómo poner en marcha el servidor y el relé |
 | `scripts` | Comprobar todo y hacer los programas |
 | `tools/latency-probe` | Con lo que se midió el retraso |
-| `docs` | [Pruebas a mano](docs/pendientes-manuales.md), [textos](docs/textos.md), [mediciones](docs/mediciones/etapa-1.md), [diseño y plan](docs/superpowers) |
+| `docs` | [Pruebas a mano](docs/pendientes-manuales.md), [textos](docs/textos.md), [mediciones](docs/mediciones/etapa-1.md), [decisiones](docs/decisiones-etapa-1.md), [diseño y plan](docs/superpowers) |
 
 ## Preparar la PC
 

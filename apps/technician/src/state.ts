@@ -41,6 +41,8 @@ export type SessionState = {
   view: "session";
   control: boolean;
   figures: Figures | null;
+  /** The client's PC encodes the image without its graphics card. */
+  bySoftware: boolean;
   notices: Notice[];
   /** The connection was cut, and there is no image until there is another one. */
   reconnecting: boolean;
@@ -65,6 +67,7 @@ export type Event =
   | { type: "connected"; control: boolean }
   | { type: "reconnecting" }
   | { type: "figures"; figures: Figures }
+  | { type: "encoder"; bySoftware: boolean }
   | { type: "notice"; notice: Notice; on: boolean }
   | { type: "finishing" }
   | { type: "ended"; reason: Problem }
@@ -98,6 +101,7 @@ export function reduce(state: State, event: Event): State {
             view: "session",
             control: event.control,
             figures: null,
+            bySoftware: false,
             notices: [],
             reconnecting: false,
             finishing: false,
@@ -105,10 +109,14 @@ export function reduce(state: State, event: Event): State {
         : state;
     case "reconnecting":
       return state.view === "session"
-        ? { ...state, figures: null, notices: [], reconnecting: true }
+        ? { ...state, figures: null, bySoftware: false, notices: [], reconnecting: true }
         : state;
     case "figures":
       return state.view === "session" ? { ...state, figures: event.figures } : state;
+    case "encoder":
+      return state.view === "session" && state.bySoftware !== event.bySoftware
+        ? { ...state, bySoftware: event.bySoftware }
+        : state;
     case "notice":
       return state.view === "session" ? withNotice(state, event.notice, event.on) : state;
     case "finishing":

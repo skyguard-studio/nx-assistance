@@ -107,6 +107,7 @@ const applications = [
         "session.rtt": "Abajo: cuánto tarda en ir y volver un mensaje",
         "session.fps": "Abajo: imágenes por segundo",
         "session.viewOnly": "Abajo, si el cliente no permitió controlar",
+        "session.software": "Abajo, si la imagen no la prepara la placa de video del cliente",
         "session.finish": "Botón",
         "session.reconnecting": "En lugar de la imagen, durante un corte",
         "session.notice.screenProtected": "El cliente tiene una ventana de permiso o la pantalla bloqueada",

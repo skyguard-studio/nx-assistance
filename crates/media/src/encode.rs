@@ -86,6 +86,7 @@ pub struct Encoder {
     /// The last image, if its quantizer could be told.
     last: Option<Outcome>,
     failed: Option<MediaError>,
+    refusal: Option<MediaError>,
     _runtime: Runtime,
 }
 
@@ -109,11 +110,9 @@ impl Encoder {
             return Err(MediaError::InvalidEncoderConfig);
         }
         let runtime = Runtime::start()?;
-        let opened = match prefer {
-            EncoderKind::Hardware => open_hardware(gpu, &cfg).or_else(|_| open_software(gpu, &cfg)),
-            EncoderKind::Software => open_software(gpu, &cfg),
-        };
-        let (mft, input) = opened.map_err(|e| gpu.blame(e))?;
+        let hardware = || open_hardware(gpu, &cfg);
+        let opened = open_preferred(prefer, hardware, || open_software(gpu, &cfg));
+        let ((mft, input), refusal) = opened.map_err(|e| gpu.blame(e))?;
         Ok(Self {
             mft,
             input,
@@ -126,6 +125,7 @@ impl Encoder {
             layout: None,
             last: None,
             failed: None,
+            refusal,
             _runtime: runtime,
         })
     }
@@ -135,6 +135,11 @@ impl Encoder {
             Input::Video(_) => EncoderKind::Hardware,
             Input::System(_) => EncoderKind::Software,
         }
+    }
+
+    /// Why this is a software encoder, if one of the hardware was asked for.
+    pub fn why_software(&self) -> Option<&MediaError> {
+        self.refusal.as_ref()
     }
 
     /// Encodes an image from `Converter`, on the same `Gpu` as this encoder.
@@ -568,6 +573,23 @@ struct System {
     pace: Pace,
     /// The quantizer of the image being encoded.
     qp: u32,
+}
+
+/// Opens one of the two. The error is why it is not that of the hardware,
+/// although it was the preferred one.
+fn open_preferred<T>(
+    prefer: EncoderKind,
+    hardware: impl FnOnce() -> Result<T, MediaError>,
+    software: impl FnOnce() -> Result<T, MediaError>,
+) -> Result<(T, Option<MediaError>), MediaError> {
+    let refusal = match prefer {
+        EncoderKind::Hardware => match hardware() {
+            Ok(opened) => return Ok((opened, None)),
+            Err(e) => Some(e),
+        },
+        EncoderKind::Software => None,
+    };
+    Ok((software()?, refusal))
 }
 
 /// Finds an encoder of the graphics card that owns the images.
@@ -1147,6 +1169,21 @@ mod tests {
     };
 
     #[test]
+    fn says_why_it_does_not_have_the_encoder_that_was_wanted() {
+        use EncoderKind::{Hardware, Software};
+        let refusal = || Err(MediaError::EncoderStalled);
+        let opened = open_preferred(Hardware, || Ok(Hardware), || Ok(Software));
+        assert_eq!(opened, Ok((Hardware, None)));
+        let opened = open_preferred(Hardware, refusal, || Ok(Software));
+        assert_eq!(opened, Ok((Software, Some(MediaError::EncoderStalled))));
+        let opened = open_preferred(Software, || Ok(Hardware), || Ok(Software));
+        assert_eq!(opened, Ok((Software, None)));
+        // With neither of them it is the last one that counts.
+        let nothing = open_preferred(Hardware, refusal, || Err(MediaError::InvalidSize));
+        assert_eq!(nothing, Err(MediaError::InvalidSize));
+    }
+
+    #[test]
     #[ignore = "hardware"]
     fn falls_back_to_software() {
         let gpu = Gpu::primary().unwrap();
@@ -1155,6 +1192,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(encoder.kind(), EncoderKind::Software);
+        assert_eq!(encoder.why_software(), Some(&MediaError::NoPrimaryMonitor));
         for i in 0..10 {
             let frame = converted(&gpu, 1280, 720);
             let encoded = encoder.encode(&frame, false).unwrap().unwrap();

@@ -17,8 +17,9 @@ export function sessionView(actions: Actions, screen: HTMLVideoElement): View<Se
   const rtt = element("span", "figure");
   const fps = element("span", "figure");
   const viewOnly = element("span", "view-only", es.session.viewOnly);
+  const software = element("span", "figure", es.session.software);
   const finish = button(es.session.finish, "stop", () => actions.finish());
-  const bar = element("footer", "bar", way, rtt, fps, viewOnly);
+  const bar = element("footer", "bar", way, rtt, fps, viewOnly, software);
   bar.append(element("span", "test-build", es.testBuild), finish);
 
   return {
@@ -32,6 +33,7 @@ export function sessionView(actions: Actions, screen: HTMLVideoElement): View<Se
       write(rtt, figures ? rounded(es.session.rtt, figures.rttMs) : "");
       write(fps, figures ? rounded(es.session.fps, figures.fps) : "");
       viewOnly.hidden = state.control;
+      software.hidden = !state.bySoftware;
       finish.disabled = state.finishing;
       const texts = state.notices.map((notice) => es.session.notice[notice]);
       if (texts.join() !== [...notices.children].map((p) => p.textContent).join()) {

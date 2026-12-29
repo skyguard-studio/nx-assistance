@@ -132,6 +132,7 @@ describe("the session", () => {
     view: "session",
     control: true,
     figures: null,
+    bySoftware: false,
     notices: [],
     reconnecting: false,
     finishing: false,
@@ -148,6 +149,17 @@ describe("the session", () => {
     expect(place.querySelector<HTMLElement>(".view-only")!.hidden).toBe(false);
     show(session);
     expect(place.querySelector<HTMLElement>(".view-only")!.hidden).toBe(true);
+  });
+
+  it("says when the client's PC encodes without its graphics card, beside the rest", () => {
+    const bar = () => [...place.querySelectorAll<HTMLElement>(".bar > *")].filter((e) => !e.hidden);
+    show({ ...session, control: false });
+    const before = bar();
+    show({ ...session, control: false, bySoftware: true });
+    expect(bar().map((e) => e.textContent)).toContain("Por software");
+    expect(bar().filter((e) => e.textContent !== "Por software")).toEqual(before);
+    show({ ...session, control: false });
+    expect(bar()).toEqual(before);
   });
 
   it("says what stops the technician, without touching the image", () => {

@@ -340,7 +340,8 @@ async fn each_cut_has_its_own_30_s() {
     session.media.still_sees().await;
 }
 
-/// A screen that begins again with another size, as when its resolution changes.
+/// A screen that begins again with another size, as when its resolution changes,
+/// and by software, as when the graphics card cannot encode that one.
 struct Resizing;
 
 impl VideoSource for Resizing {
@@ -351,6 +352,13 @@ impl VideoSource for Resizing {
             let bytes = if index < 20 { 2_000 } else { 9_000 };
             let keyframe = link.take_keyframe_request() || begins;
             link.send(webrtc::frame(index, keyframe, bytes));
+            if index % 20 == 10 {
+                link.tell(ControlMessage::Stats {
+                    fps: 60,
+                    hardware: index < 20,
+                    relayed: false,
+                });
+            }
             index += 1;
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -370,6 +378,9 @@ async fn resolution_change_keeps_session() {
         frame = session.media.frame().await;
     }
     assert!(frame.keyframe);
+    let by_software =
+        |message| matches!(message, ControlMessage::Stats { hardware, .. } if !hardware);
+    while !by_software(session.media.control_message().await) {}
     session.media.still_sees().await;
     session.agent.silent().await;
 }

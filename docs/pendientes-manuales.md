@@ -77,7 +77,7 @@ Si algo no pasa como dice, anotá el paso, la hora y lo que se leía en cada pan
 ## Tarea 3: codificación
 
 - [ ] **Codificación por hardware en placas Intel y NVIDIA**
-  - **Qué hacer:** repetir en una PC con placa Intel y en otra con NVIDIA, porque solo se probó con AMD. Con una sesión en marcha (se puede hacer con las dos apps, desde la Tarea 12), confirmar que se usa el codificador de la placa (`kind()` es `Hardware`) y fijar una tasa baja, por ejemplo 1 Mb/s a 1080p. Reproducir un video con mucho movimiento a pantalla completa durante un minuto.
+  - **Qué hacer:** repetir en una PC con placa Intel y en otra con NVIDIA, porque solo se probó con AMD. Con una sesión en marcha (se puede hacer con las dos apps, desde la Tarea 12), confirmar que se usa el codificador de la placa (abajo de la imagen, en la del técnico, no dice "Por software") y fijar una tasa baja, por ejemplo 1 Mb/s a 1080p. Reproducir un video con mucho movimiento a pantalla completa durante un minuto.
   - **Resultado esperado:** durante todo el minuto la imagen sigue avanzando, no aparece ningún error del codificador y no se cambia a software. `EncoderStalled` indicaría que la placa descarta imágenes para cumplir la tasa. `BadEncoderOutput` en las primeras imágenes indicaría que redondea los tiempos más de lo que se tolera (11 microsegundos). En cualquiera de los dos casos, anotar el modelo de la placa y la versión del controlador.
 
 ## Tarea 6: relé

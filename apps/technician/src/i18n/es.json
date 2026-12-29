@@ -31,6 +31,7 @@
     "rtt": "{n} ms",
     "fps": "{n} fps",
     "viewOnly": "Solo mirar",
+    "software": "Por software",
     "finish": "Finalizar",
     "notice": {
       "screenProtected": "Pantalla protegida: el cliente debe responder en su PC",

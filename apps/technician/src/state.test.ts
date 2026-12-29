@@ -13,6 +13,7 @@ const session: State = {
   view: "session",
   control: true,
   figures: null,
+  bySoftware: false,
   notices: [],
   reconnecting: false,
   finishing: false,
@@ -77,6 +78,7 @@ describe("the way in", () => {
       { type: "accepted" },
       { type: "connected", control: true },
       { type: "figures", figures: { rttMs: 1, fps: 1, relayed: false } },
+      { type: "encoder", bySoftware: true },
       { type: "notice", notice: "inputRefused", on: true },
       { type: "reconnecting" },
       { type: "finishing" },
@@ -92,6 +94,13 @@ describe("the session", () => {
   it("has the last figures", () => {
     const figures = { rttMs: 12, fps: 30, relayed: true };
     expect(reduce(now, { type: "figures", figures })).toEqual({ ...session, figures });
+  });
+
+  it("knows how the image is encoded, which is told all the time", () => {
+    const software = reduce(now, { type: "encoder", bySoftware: true });
+    expect(software).toEqual({ ...session, bySoftware: true });
+    expect(reduce(software, { type: "encoder", bySoftware: true })).toBe(software);
+    expect(reduce(software, { type: "encoder", bySoftware: false })).toEqual(session);
   });
 
   it("keeps each notice until it is over", () => {
@@ -110,6 +119,7 @@ describe("the session", () => {
   it("forgets with a cut what it knew of the connection", () => {
     const cut = [
       { type: "figures", figures: { rttMs: 12, fps: 30, relayed: true } },
+      { type: "encoder", bySoftware: true },
       { type: "notice", notice: "inputRefused", on: true },
       { type: "reconnecting" },
     ] satisfies Event[];

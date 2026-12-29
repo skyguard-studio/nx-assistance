@@ -131,6 +131,7 @@ En `apps/technician/src/i18n/es.json`.
 | {n} ms | Abajo: cuánto tarda en ir y volver un mensaje | `session.rtt` |
 | {n} fps | Abajo: imágenes por segundo | `session.fps` |
 | Solo mirar | Abajo, si el cliente no permitió controlar | `session.viewOnly` |
+| Por software | Abajo, si la imagen no la prepara la placa de video del cliente | `session.software` |
 | Finalizar | Botón | `session.finish` |
 | Se cortó la conexión. Reintentando… | En lugar de la imagen, durante un corte | `session.reconnecting` |
 | Pantalla protegida: el cliente debe responder en su PC | El cliente tiene una ventana de permiso o la pantalla bloqueada | `session.notice.screenProtected` |

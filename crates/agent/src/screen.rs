@@ -165,6 +165,7 @@ impl<T: Timer> Screen<T> {
                 false => self.prefer,
             },
             hardware_failed: false,
+            refusal_told: false,
             gpu: &gpu,
             screen: self,
         };
@@ -231,6 +232,9 @@ struct Studio<'a, L, T> {
     prefer: EncoderKind,
     /// What went wrong was the encoder of the graphics card.
     hardware_failed: bool,
+    /// The log already says that there is no encoder of the graphics card. Each
+    /// new one asks for it again.
+    refusal_told: bool,
     gpu: &'a Gpu,
     screen: &'a Screen<T>,
 }
@@ -292,7 +296,13 @@ where
             bitrate_bps,
         };
         let encoder = Encoder::new(self.gpu, config, self.prefer);
-        self.encoder = Some(self.of_encoder(self.prefer, encoder)?);
+        let encoder = self.of_encoder(self.prefer, encoder)?;
+        if let Some(error) = encoder.why_software()
+            && !std::mem::replace(&mut self.refusal_told, true)
+        {
+            warn!(%error, "the graphics card does not encode, so it is done by software");
+        }
+        self.encoder = Some(encoder);
         Ok(())
     }
 

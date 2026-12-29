@@ -18,6 +18,7 @@ const ENDINGS: Readonly<Record<string, Problem>> = {
 
 export type ControlNews =
   | { type: "notice"; notice: "screenProtected" | "inputRefused"; on: boolean }
+  | { type: "encoder"; bySoftware: boolean }
   | { type: "end"; reason: Problem };
 
 /**
@@ -29,7 +30,7 @@ export function decodeControl(data: Uint8Array): ControlNews | null {
   try {
     const message: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data));
     if (typeof message !== "object" || message === null) return null;
-    const { type, protected: isProtected, refused, reason } = message as Record<string, unknown>;
+    const { type, protected: isProtected, refused, hardware, reason } = message as Record<string, unknown>;
     switch (type) {
       case "screenProtected":
         return typeof isProtected === "boolean"
@@ -37,6 +38,8 @@ export function decodeControl(data: Uint8Array): ControlNews | null {
           : null;
       case "inputRefused":
         return typeof refused === "boolean" ? { type: "notice", notice: type, on: refused } : null;
+      case "stats":
+        return typeof hardware === "boolean" ? { type: "encoder", bySoftware: !hardware } : null;
       case "end":
         return typeof reason === "string" && Object.hasOwn(ENDINGS, reason)
           ? { type: "end", reason: ENDINGS[reason]! }

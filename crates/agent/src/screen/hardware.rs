@@ -206,6 +206,7 @@ fn watch_sizes(
         encoder: None,
         prefer: screen.prefer,
         hardware_failed: false,
+        refusal_told: false,
         gpu,
         screen: &screen,
     };

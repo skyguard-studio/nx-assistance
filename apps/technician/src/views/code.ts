@@ -18,7 +18,7 @@ export function codeView(actions: Actions): View<CodeState> {
   label.htmlFor = field.id;
   const hint = element("p", "hint", es.code.hint);
 
-  const form = element("form", "entry", problem, label, field, hint);
+  const form = element("form", "card entry", problem, label, hint, field);
   const connect = element("button", "primary", es.code.connect);
   const change = button(es.code.changeKey, "quiet", () => actions.changeKey());
   form.append(element("div", "row", connect, change));

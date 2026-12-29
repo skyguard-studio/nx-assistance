@@ -11,19 +11,19 @@ export const codeView: View<CodeState> = (state, actions, gone) => {
       return left > 0 ? shown(state, left, actions, gone) : over("expired", actions);
     }
     case "preparing":
-      return element("section", "code", element("h1", "", es.code.preparing));
+      return element("section", "card", element("h1", "", es.code.preparing));
     case "noServer":
-      return element("section", "code", element("h1", "", es.code.noServer));
+      return element("section", "card", element("h1", "", es.code.noServer));
     case "expired":
     case "invalidated":
       return over(state.status, actions);
     case "none":
-      return element("section", "code", again(actions));
+      return element("section", "card", again(actions));
   }
 };
 
 const over = (how: "expired" | "invalidated", actions: Actions) =>
-  element("section", "code", element("h1", "", es.code[how]), again(actions));
+  element("section", "card", element("h1", "", es.code[how]), again(actions));
 
 const again = (actions: Actions) =>
   button(es.code.new, "newCode", "primary", () => actions.newCode());
@@ -57,15 +57,19 @@ function shown(
 
   return element(
     "section",
-    "code",
-    element("h1", "", es.code.title),
-    digits,
-    spoken,
+    "",
     element(
       "div",
-      "row",
-      countdown,
-      button(es.code.new, "newCode", "", () => actions.newCode()),
+      "card",
+      element("h1", "", es.code.title),
+      digits,
+      spoken,
+      element(
+        "div",
+        "row",
+        countdown,
+        button(es.code.new, "newCode", "", () => actions.newCode()),
+      ),
     ),
     element("p", "warning", es.code.warning),
   );

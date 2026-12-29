@@ -14,7 +14,9 @@ export function keyView(actions: Actions): View<KeyState> {
   label.htmlFor = field.id;
   const cancel = button(es.key.cancel, "quiet", () => actions.keepKey());
 
-  const form = element("form", "entry", problem, label, field, element("p", "hint", es.key.hint));
+  const hint = element("p", "hint", es.key.hint);
+
+  const form = element("form", "card entry", problem, label, hint, field);
   form.append(element("div", "row", element("button", "primary", es.key.save), cancel));
   form.addEventListener("submit", (event) => {
     event.preventDefault();

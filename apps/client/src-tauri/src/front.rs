@@ -5,7 +5,7 @@ use std::path::Path;
 
 use nx_shell::{Crashed, Texts, guarded, watch_page};
 use tauri::window::Color;
-use tauri::{AppHandle, CloseRequestApi, Manager, WindowEvent};
+use tauri::{AppHandle, CloseRequestApi, Manager, Theme, WindowEvent};
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::error;
 use windows::Win32::Foundation::HWND;
@@ -45,9 +45,10 @@ pub fn open(
 ) -> tauri::Result<()> {
     let main = guarded(app, MAIN, "index.html", texts, data)
         .window_classname(MAIN_CLASS)
-        .inner_size(640.0, 580.0)
-        .min_inner_size(400.0, 400.0)
-        .background_color(Color(0xf2, 0xf1, 0xf5, 0xff))
+        .inner_size(440.0, 430.0)
+        .min_inner_size(360.0, 360.0)
+        .theme(Some(Theme::Dark))
+        .background_color(Color(0x06, 0x04, 0x0c, 0xff))
         .center()
         .prevent_overflow()
         .build()?;
@@ -70,7 +71,7 @@ fn open_notice(app: &AppHandle, texts: &Texts, data: &Path, door: &Door) -> taur
     let (width, height) = notice::SIZE;
     let window = guarded(app, NOTICE, "notice.html", texts, data)
         .inner_size(width.into(), height.into())
-        .background_color(Color(0x96, 0x43, 0xab, 0xff))
+        .background_color(Color(0x7b, 0x2c, 0xfe, 0xff))
         .decorations(false)
         // It would leave a border that cannot be seen, within its size.
         .shadow(false)

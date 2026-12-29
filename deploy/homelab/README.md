@@ -98,7 +98,6 @@ Los dos tienen que decir `Up`. Mirá también sus registros, con `docker compose
 ## 6. Comprobar, desde tu PC
 
 - **Responde.** Abrí `https://nx.midominio.com/health`: tiene que decir `ok`, con el candado y sin avisos.
-- **Sabe quién es cada uno.** Abrí `https://nx.midominio.com/mi-ip`: tiene que mostrar la IP pública de tu conexión. Si muestra `127.0.0.1`, los límites contarían a todos los clientes como uno solo.
 - **Las aplicaciones entran.** Abrí `dist\nx-client.exe`: en unos segundos tiene que mostrar un código de 12 números.
 - **El relé.** Lo dice la [primera prueba entre dos PC](../../docs/pendientes-manuales.md), cuando están en redes distintas: la barra del técnico muestra si la conexión pasa por él.
 

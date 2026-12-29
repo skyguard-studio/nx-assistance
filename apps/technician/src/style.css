@@ -1,31 +1,30 @@
 /* The colours and the sizes of `apps/client/src/style.css`. */
 :root {
-  /* The brand of NX Computer. */
-  --brand: #9643ab;
-  --on-brand: #ffffff;
-  --text: #141217;
-  --text-soft: #5e5966;
-  --background: #f2f1f5;
-  --surface: #ffffff;
-  --line: rgb(20 18 23 / 0.08);
-  --stop: #b3261e;
-  --warning: #8a5200;
+  /* The look of NX Diagnostic: violet light on black, and panels of glass. */
+  --ink: #06040c;
+  --violet: #7b2cfe;
+  --violet-light: #8d4bff;
+  --lilac: #c4a5ff;
+  --text: #ffffff;
+  --text-soft: rgb(255 255 255 / 0.77);
+  --surface: #14101f;
+  --glass: linear-gradient(
+    149deg,
+    rgb(205 184 255 / 0.14),
+    rgb(169 139 255 / 0.07) 50%,
+    rgb(255 255 255 / 0.047)
+  );
+  --line: rgb(205 184 255 / 0.2);
+  --stop: #c42b1c;
+  --stop-light: #d9493b;
+  --warning: #ffd58a;
+  --bar: #120d1f;
   --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
 
-  --brand-dark: color-mix(in srgb, var(--brand), black 18%);
-  --stop-dark: color-mix(in srgb, var(--stop), black 18%);
-  --round: 0.75rem;
-
-  /* Around the image. */
-  --bar: #1d1a21;
-  --on-bar: #f2f1f5;
-  --on-bar-soft: #b9b3c1;
-  --notice: #ffd9a0;
-
-  color-scheme: light;
+  color-scheme: dark;
   font-family: var(--font);
   color: var(--text);
-  background: var(--background);
+  background: var(--ink);
 }
 
 * {
@@ -37,47 +36,99 @@
   display: none !important;
 }
 
-/* Everything is in rem, so that a larger text of Windows makes it all grow. */
 body {
-  height: 100vh;
+  position: relative;
+  isolation: isolate;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  font-size: 1.125rem;
+  background:
+    radial-gradient(60% 75% at 5% 0, rgb(74 31 184 / 0.63), rgb(51 21 128 / 0.25) 50%, transparent)
+      fixed,
+    radial-gradient(
+        65% 80% at 100% 100%,
+        rgb(74 31 184 / 0.56),
+        rgb(51 21 128 / 0.22) 50%,
+        transparent
+      )
+      fixed,
+    var(--ink);
+  /* Everything is in rem, so that a larger text of Windows makes it all grow. */
+  font-size: 0.875rem;
   line-height: 1.45;
 }
 
+/* A ray of light in the corner, behind everything: the same in all the sizes. */
+body::before {
+  content: "";
+  position: fixed;
+  z-index: -1;
+  right: -30px;
+  bottom: -30px;
+  width: 420px;
+  height: 420px;
+  background: linear-gradient(
+    135deg,
+    transparent calc(50% - 17px),
+    rgb(180 111 251 / 0.05) calc(50% - 17px) calc(50% - 10px),
+    rgb(180 111 251 / 0.1) calc(50% - 10px) calc(50% - 4px),
+    rgb(180 111 251 / 0.18) calc(50% - 4px) calc(50% - 0.5px),
+    rgb(180 111 251 / 0.4) calc(50% - 0.5px) calc(50% + 0.5px),
+    rgb(180 111 251 / 0.18) calc(50% + 0.5px) calc(50% + 4px),
+    rgb(180 111 251 / 0.1) calc(50% + 4px) calc(50% + 10px),
+    rgb(180 111 251 / 0.05) calc(50% + 10px) calc(50% + 17px),
+    transparent calc(50% + 17px)
+  );
+  mask: linear-gradient(45deg, transparent, black 50%, transparent);
+}
+
 header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.25rem 0.75rem;
-  padding: 0.75rem 1.5rem;
-  background: var(--surface);
-  border-bottom: 1px solid var(--line);
-  font-size: 0.9375rem;
+  display: grid;
+  justify-items: center;
+  padding-top: 1.375rem;
 }
 
 header img {
-  height: 2.25rem;
+  height: 2.625rem;
 }
 
 #brand {
-  line-height: 1.2;
+  margin-top: 0.25rem;
+  font-size: 1rem;
+  letter-spacing: 0.17em;
+  /* The space after the last letter is not part of the word. */
+  text-indent: 0.17em;
 }
 
-#brand strong {
+#brand::after {
+  content: "";
   display: block;
-  font-size: 1.125rem;
+  width: 2rem;
+  height: 2px;
+  margin: 0.25rem auto 0;
+  background: var(--violet);
 }
 
-#brand span {
+body > footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 1rem;
+  padding: 0 1.5rem 0.625rem;
   color: var(--text-soft);
+  font-size: 0.75rem;
 }
 
-#test-build {
-  margin-left: auto;
-  color: var(--warning);
-  font-weight: 600;
+.card {
+  width: 100%;
+  padding: 1rem 1.125rem 1.125rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--glass);
+}
+
+body {
+  height: 100vh;
+  grid-template-rows: auto minmax(0, 1fr) auto;
 }
 
 main {
@@ -86,55 +137,43 @@ main {
 }
 
 section {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 1.25rem;
-  padding: 2rem;
-  text-align: center;
+  display: grid;
+  place-items: center;
+  padding: 1.25rem 2rem;
 }
 
-h1 {
-  max-width: 28em;
-  font-size: 1.625rem;
+.card {
+  max-width: 25rem;
+}
+
+h1,
+label {
+  font-size: 0.9375rem;
   font-weight: 600;
-  line-height: 1.3;
-  text-wrap: balance;
+  line-height: 1.35;
 }
 
 /* The code and the key. */
 .entry {
-  width: 100%;
-  max-width: 40rem;
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 0.875rem;
-  text-align: left;
-}
-
-label {
-  font-size: 1.625rem;
-  font-weight: 600;
-  line-height: 1.3;
 }
 
 .hint {
-  max-width: 36em;
   color: var(--text-soft);
+  font-size: 0.8125rem;
 }
 
-/* It always has its two lines: what is under it must not move when there is
+/* Under the panel, and taking no room in it: nothing must move when there is
    something to say, or somebody clicks on something else. */
 .problem {
-  min-height: calc(2lh + 1.5rem);
-  display: grid;
-  align-content: center;
-  padding: 0.75rem 1rem;
-  border-left: 0.25rem solid var(--stop);
-  border-radius: 0 var(--round) var(--round) 0;
-  background: var(--surface);
-  font-weight: 600;
+  position: absolute;
+  inset: calc(100% + 0.75rem) -1px auto;
+  padding: 0.625rem 1.125rem;
+  border: 1px solid color-mix(in srgb, var(--stop-light), transparent 35%);
+  border-radius: 0.75rem;
+  background: rgb(196 43 28 / 0.2);
 }
 
 .problem:empty {
@@ -143,36 +182,32 @@ label {
 
 input {
   width: 100%;
-  border: 2px solid var(--line);
-  border-radius: 1.25rem;
-  background: var(--surface);
+  height: 2.875rem;
+  margin: 0.75rem 0 0.875rem;
+  padding: 0 0.875rem;
+  border: 1px solid var(--line);
+  border-bottom: 2px solid var(--violet-light);
+  border-radius: 0.5rem;
+  background: rgb(0 0 0 / 0.28);
   color: var(--text);
   font: inherit;
+  font-size: 1rem;
 }
 
 input:focus {
-  border-color: var(--brand);
+  border-color: var(--violet-light);
   outline: none;
 }
 
 .digits {
-  padding: 0.3em 0.2em;
-  color: var(--brand);
   /* The 14 characters always fit on its line. */
-  font-size: min(9.5vw, 4.25rem);
+  font-size: min(1.5rem, 7vw);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  line-height: 1.25;
-  text-align: center;
 }
 
 .digits::placeholder {
-  color: #cbc6d2;
-}
-
-.key {
-  padding: 0.75rem 1.25rem;
-  font-size: 1.25rem;
+  color: rgb(255 255 255 / 0.25);
 }
 
 .row {
@@ -180,63 +215,109 @@ input:focus {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem 1.5rem;
+  gap: 0.5rem 0.75rem;
 }
 
 button {
-  min-height: 3rem;
-  padding: 0.375rem 1.75rem;
-  border: 2px solid var(--brand);
-  border-radius: var(--round);
-  background: var(--surface);
-  color: var(--brand);
-  font: 600 1.125rem/1.3 var(--font);
+  min-height: 2rem;
+  padding: 0.25rem 1rem;
+  border: 1px solid rgb(255 255 255 / 0.1);
+  border-radius: 0.375rem;
+  background: rgb(255 255 255 / 0.07);
+  color: var(--text);
+  font: 600 0.875rem/1.3 var(--font);
   cursor: pointer;
 }
 
 button:hover {
-  color: var(--brand-dark);
-  border-color: var(--brand-dark);
+  background: rgb(255 255 255 / 0.13);
 }
 
 .primary {
-  background: var(--brand);
-  color: var(--on-brand);
+  border-color: var(--violet-light);
+  background: var(--violet);
 }
 
-.primary:hover {
-  background: var(--brand-dark);
-  color: var(--on-brand);
-}
-
-.quiet {
-  padding-inline: 0.75rem;
-  border-color: transparent;
-  background: none;
+.primary:hover:enabled {
+  background: color-mix(in srgb, var(--violet), black 14%);
 }
 
 .stop {
-  border-color: var(--stop);
+  border-color: var(--stop-light);
   background: var(--stop);
-  color: var(--on-brand);
 }
 
-.stop:hover {
-  border-color: var(--stop-dark);
-  background: var(--stop-dark);
-  color: var(--on-brand);
+.stop:hover:enabled {
+  background: color-mix(in srgb, var(--stop), black 14%);
 }
 
 button:disabled {
   border-color: transparent;
-  background: #dcd9e1;
-  color: var(--text-soft);
+  background: rgb(255 255 255 / 0.07);
+  color: rgb(255 255 255 / 0.5);
   cursor: default;
 }
 
 :focus-visible {
-  outline: 3px solid var(--text);
-  outline-offset: 3px;
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+
+.quiet {
+  padding-inline: 0.5rem;
+  border-color: transparent;
+  background: none;
+  color: var(--text-soft);
+  font-weight: 400;
+}
+
+#licences {
+  min-height: 0;
+  margin-right: -0.375rem;
+  padding: 0.25rem 0.375rem;
+  border-color: transparent;
+  background: none;
+  color: var(--lilac);
+  font-size: inherit;
+  font-weight: 400;
+  text-decoration: underline;
+}
+
+dialog {
+  width: min(48rem, 100% - 2rem);
+  height: calc(100% - 2rem);
+  margin: auto;
+  padding: 1.125rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--surface);
+  color: var(--text);
+}
+
+dialog[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  justify-items: start;
+  gap: 0.75rem;
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 0.6);
+}
+
+h2 {
+  font-size: 0.9375rem;
+  line-height: 1.35;
+}
+
+pre {
+  justify-self: stretch;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-soft);
+  font: 0.75rem/1.5 Consolas, monospace;
 }
 
 /* It has the focus only so that no button does. */
@@ -244,11 +325,37 @@ h1:focus {
   outline: none;
 }
 
+.security {
+  display: grid;
+  justify-items: start;
+  gap: 0.75rem;
+}
+
+.waiting {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  column-gap: 0.75rem;
+}
+
+.waiting > :not(.spinner, h1) {
+  grid-column: 2;
+}
+
+.waiting button {
+  justify-self: start;
+  margin-top: 0.75rem;
+}
+
+.waiting .hint {
+  min-height: 1lh;
+}
+
 .spinner {
-  width: 3rem;
-  height: 3rem;
-  border: 0.3rem solid color-mix(in srgb, var(--brand), transparent 80%);
-  border-top-color: var(--brand);
+  width: 1.25rem;
+  height: 1.25rem;
+  border: 0.15rem solid rgb(255 255 255 / 0.2);
+  border-top-color: var(--lilac);
   border-radius: 50%;
   animation: turn 1s linear infinite;
 }
@@ -259,73 +366,28 @@ h1:focus {
   }
 }
 
-.waiting .hint {
-  min-height: 1.45em;
-}
-
-/* What nobody needs to look at while asking for help. */
-#licences {
-  min-height: 0;
-  padding: 0.25rem 0.5rem;
-  border-color: transparent;
-  background: none;
-  color: var(--text-soft);
-  font-size: inherit;
-  font-weight: 400;
-  text-decoration: underline;
-}
-
-dialog {
-  width: min(60rem, 100% - 2rem);
-  height: calc(100% - 2rem);
-  margin: auto;
-  padding: 1.25rem;
-  border: 0;
-  border-radius: var(--round);
-  background: var(--surface);
-  color: var(--text);
-}
-
-dialog[open] {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  justify-items: start;
-  gap: 1rem;
-}
-
-dialog::backdrop {
-  background: rgb(20 18 23 / 0.45);
-}
-
-h2 {
-  font-size: 1.25rem;
-  line-height: 1.3;
-}
-
-pre {
-  justify-self: stretch;
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font: 0.875rem/1.45 Consolas, monospace;
-}
-
 /* The session: nothing but the image, the notices and the bar. */
 .in-session {
   grid-template-rows: minmax(0, 1fr);
+  background: black;
 }
 
-.in-session header {
+.in-session > header,
+.in-session > footer,
+.in-session::before {
   display: none;
 }
 
 .in-session main {
+  grid-template-columns: minmax(0, 1fr);
   overflow: hidden;
 }
 
+/* As wide as the window: what does not fit in the bar is cut before the button. */
 .session {
   min-height: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto auto;
 }
 
@@ -340,22 +402,14 @@ pre {
   position: absolute;
   inset: 0;
   display: flex;
-  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 1.25rem;
+  gap: 0.75rem;
   padding: 2rem;
   background: black;
-  color: var(--on-bar);
-  font-size: 1.375rem;
+  font-size: 0.9375rem;
   font-weight: 600;
-  text-align: center;
   pointer-events: none;
-}
-
-.cut .spinner {
-  border-color: rgb(255 255 255 / 0.2);
-  border-top-color: var(--on-bar);
 }
 
 .screen video {
@@ -367,61 +421,79 @@ pre {
 }
 
 .notices p {
-  padding: 0.4rem 1rem;
-  background: var(--notice);
-  font-size: 1rem;
-  font-weight: 600;
+  padding: 0.3rem 1rem;
+  background: var(--warning);
+  color: var(--ink);
   text-align: center;
 }
 
 .notices p + p {
-  border-top: 1px solid var(--line);
+  border-top: 1px solid rgb(0 0 0 / 0.15);
 }
 
 .bar {
   display: flex;
   align-items: center;
-  gap: 1.25rem;
-  padding: 0.3rem 0.3rem 0.3rem 1rem;
+  gap: 1rem;
+  padding: 0.3125rem 0.3125rem 0.3125rem 0.875rem;
+  border-top: 1px solid var(--line);
   background: var(--bar);
-  color: var(--on-bar);
-  font-size: 0.9375rem;
+  font-size: 0.8125rem;
   white-space: nowrap;
 }
 
 .figure {
-  color: var(--on-bar-soft);
+  color: var(--text-soft);
   font-variant-numeric: tabular-nums;
 }
 
 .view-only {
-  padding: 0.1rem 0.75rem;
+  padding: 0.0625rem 0.625rem;
   border-radius: 1rem;
-  background: var(--on-bar);
-  color: var(--bar);
+  background: var(--text);
+  color: var(--ink);
   font-weight: 600;
 }
 
 .bar .test-build {
   margin-left: auto;
   overflow: hidden;
-  color: var(--notice);
+  color: var(--warning);
   text-overflow: ellipsis;
 }
 
 .bar button {
-  min-height: 2.25rem;
-  padding: 0.2rem 1.25rem;
-  font-size: 1rem;
+  flex: none;
+  min-height: 1.75rem;
+  padding-block: 0.125rem;
+  font-size: 0.8125rem;
 }
 
 .bar :focus-visible {
-  outline-color: var(--on-bar);
-  outline-offset: -5px;
+  outline-offset: -4px;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .spinner {
     animation-duration: 6s;
+  }
+}
+
+/* The colours are those of the person. The logo keeps its own, on its black. */
+@media (forced-colors: active) {
+  body,
+  .card {
+    background: Canvas;
+  }
+  body::before {
+    display: none;
+  }
+  header img {
+    padding: 0.25rem;
+    background: var(--ink);
+    forced-color-adjust: none;
+  }
+  button:disabled {
+    border-color: GrayText;
   }
 }

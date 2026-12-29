@@ -1,25 +1,28 @@
 :root {
-  /* The brand of NX Computer. */
-  --brand: #9643ab;
-  --on-brand: #ffffff;
-  --text: #141217;
-  --text-soft: #5e5966;
-  --background: #f2f1f5;
-  --surface: #ffffff;
-  --line: rgb(20 18 23 / 0.08);
-  --stop: #b3261e;
-  --connected: #1d6b35;
-  --warning: #8a5200;
+  /* The look of NX Diagnostic: violet light on black, and panels of glass. */
+  --ink: #06040c;
+  --violet: #7b2cfe;
+  --violet-light: #8d4bff;
+  --lilac: #c4a5ff;
+  --text: #ffffff;
+  --text-soft: rgb(255 255 255 / 0.77);
+  --surface: #14101f;
+  --glass: linear-gradient(
+    149deg,
+    rgb(205 184 255 / 0.14),
+    rgb(169 139 255 / 0.07) 50%,
+    rgb(255 255 255 / 0.047)
+  );
+  --line: rgb(205 184 255 / 0.2);
+  --stop: #c42b1c;
+  --stop-light: #d9493b;
+  --warning: #ffd58a;
   --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
 
-  --brand-dark: color-mix(in srgb, var(--brand), black 18%);
-  --stop-dark: color-mix(in srgb, var(--stop), black 18%);
-  --round: 0.75rem;
-
-  color-scheme: light;
+  color-scheme: dark;
   font-family: var(--font);
   color: var(--text);
-  background: var(--background);
+  background: var(--ink);
 }
 
 * {
@@ -27,92 +30,141 @@
   margin: 0;
 }
 
-/* Everything is in rem, so that a larger text of Windows makes it all grow. */
 .main {
-  min-height: 100vh;
+  position: relative;
+  isolation: isolate;
   display: grid;
-  grid-template-rows: auto 1fr;
-  font-size: 1.25rem;
+  background:
+    radial-gradient(60% 75% at 5% 0, rgb(74 31 184 / 0.63), rgb(51 21 128 / 0.25) 50%, transparent)
+      fixed,
+    radial-gradient(
+        65% 80% at 100% 100%,
+        rgb(74 31 184 / 0.56),
+        rgb(51 21 128 / 0.22) 50%,
+        transparent
+      )
+      fixed,
+    var(--ink);
+  /* Everything is in rem, so that a larger text of Windows makes it all grow. */
+  font-size: 0.875rem;
   line-height: 1.45;
 }
 
+/* A ray of light in the corner, behind everything: the same in all the sizes. */
+.main::before {
+  content: "";
+  position: fixed;
+  z-index: -1;
+  right: -30px;
+  bottom: -30px;
+  width: 215px;
+  height: 215px;
+  background: linear-gradient(
+    135deg,
+    transparent calc(50% - 17px),
+    rgb(180 111 251 / 0.05) calc(50% - 17px) calc(50% - 10px),
+    rgb(180 111 251 / 0.1) calc(50% - 10px) calc(50% - 4px),
+    rgb(180 111 251 / 0.18) calc(50% - 4px) calc(50% - 0.5px),
+    rgb(180 111 251 / 0.4) calc(50% - 0.5px) calc(50% + 0.5px),
+    rgb(180 111 251 / 0.18) calc(50% + 0.5px) calc(50% + 4px),
+    rgb(180 111 251 / 0.1) calc(50% + 4px) calc(50% + 10px),
+    rgb(180 111 251 / 0.05) calc(50% + 10px) calc(50% + 17px),
+    transparent calc(50% + 17px)
+  );
+  mask: linear-gradient(45deg, transparent, black 50%, transparent);
+}
+
 header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.25rem 0.75rem;
-  padding: 0.875rem 2rem;
-  background: var(--surface);
-  border-bottom: 1px solid var(--line);
-  font-size: 1rem;
+  display: grid;
+  justify-items: center;
+  padding-top: 1.375rem;
 }
 
 header img {
-  height: 2.25rem;
+  height: 2.625rem;
 }
 
 #brand {
-  line-height: 1.2;
+  margin-top: 0.25rem;
+  font-size: 1rem;
+  letter-spacing: 0.17em;
+  /* The space after the last letter is not part of the word. */
+  text-indent: 0.17em;
 }
 
-#brand strong {
+#brand::after {
+  content: "";
   display: block;
-  font-size: 1.25rem;
+  width: 2rem;
+  height: 2px;
+  margin: 0.25rem auto 0;
+  background: var(--violet);
 }
 
-#brand span {
+footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 1rem;
+  padding: 0 1.5rem 0.625rem;
   color: var(--text-soft);
+  font-size: 0.75rem;
 }
 
-#test-build {
-  margin-left: auto;
-  color: var(--warning);
-  font-weight: 600;
+.card {
+  width: 100%;
+  padding: 1rem 1.125rem 1.125rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--glass);
+}
+
+.main {
+  min-height: 100vh;
+  grid-template-rows: auto 1fr auto;
 }
 
 main {
-  padding: 2rem;
+  padding: 1rem 1.5rem;
   display: grid;
+  place-items: center;
   container-type: inline-size;
 }
 
 section {
+  width: 100%;
+  max-width: 25rem;
+}
+
+.card {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  justify-content: center;
-  gap: 1.5rem;
+  gap: 0.75rem;
 }
 
 h1 {
-  max-width: 32em;
-  font-size: 1.75rem;
+  font-size: 0.9375rem;
   font-weight: 600;
-  line-height: 1.3;
-  text-wrap: balance;
+  line-height: 1.35;
+  text-wrap: pretty;
 }
 
 .name {
   overflow-wrap: anywhere;
 }
 
-/* The code: as large as fits, to be read aloud on the phone. */
+/* The code: the largest thing here, to be read aloud on the phone. Always on one
+   line, in the order in which it is dictated: with a larger text of Windows it
+   grows no more than the window lets it. */
 .digits {
-  align-self: stretch;
-  /* Always on one line, in the order in which it is dictated: the size follows
-     the width of the window, and not that of the rest of the text. */
   display: flex;
-  justify-content: center;
-  gap: 0.5em;
-  padding: 0.3em 0.2em;
-  border: 1px solid var(--line);
-  border-radius: 1.25rem;
-  background: var(--surface);
-  color: var(--brand);
-  font-size: min(12.4cqi, 7rem);
+  gap: 0.36em;
+  font-size: min(2.125rem, 10cqi);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  line-height: 1.25;
+  line-height: 1.2;
 }
 
 .spoken {
@@ -130,136 +182,139 @@ h1 {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem 1.5rem;
+  gap: 0.5rem 0.75rem;
 }
 
 .countdown {
+  color: var(--text-soft);
   font-variant-numeric: tabular-nums;
 }
 
-.warning {
+/* What protects the person: small, but in a colour of its own. */
+.warning,
+.unverified {
   color: var(--warning);
-  font-weight: 600;
+  font-size: 0.8125rem;
 }
 
-/* Not in small print: it is what protects the person. */
+.warning {
+  padding: 0.75rem 1.125rem 0;
+}
+
 .unverified {
-  padding-left: 1rem;
-  border-left: 0.25rem solid var(--warning);
-  max-width: 34em;
+  margin-top: -0.375rem;
 }
 
 fieldset {
   align-self: stretch;
-  display: grid;
-  gap: 0.25rem;
   padding: 0;
   border: 0;
 }
 
 legend {
   padding: 0;
-  margin-bottom: 0.25rem;
   color: var(--text-soft);
+  font-size: 0.8125rem;
 }
 
 label {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-  padding: 0.375rem 0;
+  gap: 0.625rem;
+  padding: 0.3125rem 0;
 }
 
 input[type="checkbox"] {
   flex: none;
-  width: 1.5rem;
-  height: 1.5rem;
-  accent-color: var(--brand);
+  width: 1.125rem;
+  height: 1.125rem;
+  accent-color: var(--violet);
 }
 
 input[aria-disabled="true"] {
-  accent-color: var(--text-soft);
+  accent-color: #8a8494;
 }
 
 .choices {
   display: flex;
   flex-wrap: wrap;
-  gap: 1rem;
+  gap: 0.75rem;
 }
 
 .connected h1 {
-  color: var(--connected);
+  color: #7ddc8b;
+}
+
+.connected p {
+  margin-top: -0.5rem;
+  color: var(--text-soft);
 }
 
 button {
-  min-height: 3.25rem;
-  padding: 0.5rem 1.75rem;
-  border: 2px solid var(--brand);
-  border-radius: var(--round);
-  background: var(--surface);
-  color: var(--brand);
-  font: 600 1.25rem/1.3 var(--font);
+  min-height: 2rem;
+  padding: 0.25rem 1rem;
+  border: 1px solid rgb(255 255 255 / 0.1);
+  border-radius: 0.375rem;
+  background: rgb(255 255 255 / 0.07);
+  color: var(--text);
+  font: 600 0.875rem/1.3 var(--font);
   cursor: pointer;
 }
 
 button:hover {
-  color: var(--brand-dark);
-  border-color: var(--brand-dark);
+  background: rgb(255 255 255 / 0.13);
 }
 
 .primary {
-  background: var(--brand);
-  color: var(--on-brand);
+  border-color: var(--violet-light);
+  background: var(--violet);
 }
 
-.primary:hover {
-  background: var(--brand-dark);
-  color: var(--on-brand);
+.primary:hover:enabled {
+  background: color-mix(in srgb, var(--violet), black 14%);
 }
 
 .stop {
-  border-color: var(--stop);
+  border-color: var(--stop-light);
   background: var(--stop);
-  color: var(--on-brand);
 }
 
-.stop:hover {
-  border-color: var(--stop-dark);
-  background: var(--stop-dark);
-  color: var(--on-brand);
+.stop:hover:enabled {
+  background: color-mix(in srgb, var(--stop), black 14%);
 }
 
 button:disabled {
   border-color: transparent;
-  background: #dcd9e1;
-  color: var(--text-soft);
+  background: rgb(255 255 255 / 0.07);
+  color: rgb(255 255 255 / 0.5);
   cursor: default;
 }
 
 :focus-visible {
-  outline: 3px solid var(--text);
-  outline-offset: 3px;
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
 }
 
 /* What nobody needs to look at while asking for help. */
 #licences {
   min-height: 0;
-  padding: 0.25rem 0.5rem;
+  margin-right: -0.375rem;
+  padding: 0.25rem 0.375rem;
   border-color: transparent;
   background: none;
-  color: var(--text-soft);
+  color: var(--lilac);
   font-size: inherit;
   font-weight: 400;
   text-decoration: underline;
 }
 
 dialog {
-  width: min(60rem, 100% - 2rem);
+  width: min(48rem, 100% - 2rem);
   height: calc(100% - 2rem);
   margin: auto;
-  padding: 1.25rem;
-  border: 0;
-  border-radius: var(--round);
+  padding: 1.125rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
   background: var(--surface);
   color: var(--text);
 }
@@ -268,16 +323,16 @@ dialog[open] {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
   justify-items: start;
-  gap: 1rem;
+  gap: 0.75rem;
 }
 
 dialog::backdrop {
-  background: rgb(20 18 23 / 0.45);
+  background: rgb(0 0 0 / 0.6);
 }
 
 h2 {
-  font-size: 1.25rem;
-  line-height: 1.3;
+  font-size: 0.9375rem;
+  line-height: 1.35;
 }
 
 pre {
@@ -285,7 +340,8 @@ pre {
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font: 0.875rem/1.45 Consolas, monospace;
+  color: var(--text-soft);
+  font: 0.75rem/1.5 Consolas, monospace;
 }
 
 /* The notice: 320 x 56 of its own, whatever the size of the text. */
@@ -296,18 +352,17 @@ pre {
   gap: 10px;
   padding: 0 8px 0 12px;
   overflow: hidden;
-  border: 1px solid var(--brand-dark);
-  background: var(--brand);
-  color: var(--on-brand);
+  border: 1px solid var(--violet-light);
+  background: linear-gradient(100deg, #8335ff, #6420f2);
   font-size: 14px;
   user-select: none;
 }
 
 .notice .mark {
   flex: none;
-  width: 22px;
-  height: 25px;
-  background: var(--on-brand);
+  width: 25px;
+  height: 22px;
+  background: var(--text);
   mask: url("./logo.svg") center / contain no-repeat;
   pointer-events: none;
 }
@@ -348,18 +403,32 @@ pre {
   width: 88px;
   min-height: 38px;
   padding: 0;
-  border-color: var(--on-brand);
-  border-radius: 8px;
-  background: var(--on-brand);
-  color: var(--stop);
+  border-color: var(--text);
+  border-radius: 6px;
+  background: var(--text);
+  color: #b3261e;
   font-size: 14px;
 }
 
 .notice button:disabled {
-  color: var(--text-soft);
+  color: #5e5966;
 }
 
+/* The colours are those of the person. The logo keeps its own, on its black. */
 @media (forced-colors: active) {
+  .main,
+  .card,
+  .notice {
+    background: Canvas;
+  }
+  .main::before {
+    display: none;
+  }
+  header img {
+    padding: 0.25rem;
+    background: var(--ink);
+    forced-color-adjust: none;
+  }
   .notice .mark {
     background: CanvasText;
   }

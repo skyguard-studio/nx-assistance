@@ -4,7 +4,7 @@ import es from "../i18n/es.json";
 import type { EndedState } from "../state";
 
 export const endedView: View<EndedState> = ({ reason }, actions) => {
-  const view = element("section", "ended", element("h1", "", es.ended.reason[reason]));
+  const view = element("section", "card", element("h1", "", es.ended.reason[reason]));
   if (reason === "security") {
     // Nothing here invites to try again at once.
     view.append(button(es.ended.back, "goBack", "", () => actions.goBack()));

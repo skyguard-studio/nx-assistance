@@ -13,9 +13,9 @@ En `apps/client/src/i18n/es.json`.
 | Texto | Cuándo o dónde | Nombre en el archivo |
 |---|---|---|
 | NX Assistance | Título de la ventana | `title` |
-| NX Computer | Debajo del título | `brand` |
-| Versión de prueba: no usar con clientes | Arriba a la derecha | `testBuild` |
-| Licencias | Botón, al lado del anterior | `licences.open` |
+| Assistance | Debajo del logo | `brand` |
+| Versión de prueba: no usar con clientes | Abajo a la izquierda | `testBuild` |
+| Licencias | Botón, abajo a la derecha | `licences.open` |
 | Licencias de otros programas que usa NX Assistance | Encima del texto de las licencias | `licences.title` |
 | Cerrar | Botón, debajo del texto | `licences.close` |
 
@@ -90,9 +90,9 @@ En `apps/technician/src/i18n/es.json`.
 | Texto | Cuándo o dónde | Nombre en el archivo |
 |---|---|---|
 | NX Assistance Técnico | Título de la ventana | `title` |
-| NX Computer | Debajo del título | `brand` |
-| Versión de prueba: no usar con clientes | Arriba a la derecha | `testBuild` |
-| Licencias | Botón, al lado del anterior | `licences.open` |
+| Assistance | Debajo del logo | `brand` |
+| Versión de prueba: no usar con clientes | Abajo a la izquierda, y en la barra de la sesión | `testBuild` |
+| Licencias | Botón, abajo a la derecha | `licences.open` |
 | Licencias de otros programas que usa NX Assistance | Encima del texto de las licencias | `licences.title` |
 | Cerrar | Botón, debajo del texto | `licences.close` |
 
@@ -101,7 +101,7 @@ En `apps/technician/src/i18n/es.json`.
 | Texto | Cuándo o dónde | Nombre en el archivo |
 |---|---|---|
 | Clave de técnico | La primera vez | `key.title` |
-| Es la que te dio NX Computer. Queda guardada solo en esta PC y para tu usuario de Windows. | Debajo del campo | `key.hint` |
+| Es la que te dio NX Computer. Queda guardada solo en esta PC y para tu usuario de Windows. | Debajo del título | `key.hint` |
 | Guardar | Botón | `key.save` |
 | Cancelar | Botón, si ya había una | `key.cancel` |
 | Eso no es una clave de técnico. Copiala entera y volvé a pegarla. | Lo que se pegó no es una clave | `key.invalid` |
@@ -112,7 +112,7 @@ En `apps/technician/src/i18n/es.json`.
 | Texto | Cuándo o dónde | Nombre en el archivo |
 |---|---|---|
 | Código del cliente | Título | `code.title` |
-| Los 12 números que te dicta. | Debajo del campo | `code.hint` |
+| Los 12 números que te dicta. | Debajo del título | `code.hint` |
 | Conectar | Botón | `code.connect` |
 | Cambiar clave | Botón | `code.changeKey` |
 | El código tiene 12 números. Escribilo de nuevo. | Faltan o sobran números | `ended.malformedCode` |

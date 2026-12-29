@@ -17,9 +17,9 @@ const applications = [
     parts: {
       "Siempre a la vista": {
         title: "Título de la ventana",
-        brand: "Debajo del título",
-        testBuild: "Arriba a la derecha",
-        "licences.open": "Botón, al lado del anterior",
+        brand: "Debajo del logo",
+        testBuild: "Abajo a la izquierda",
+        "licences.open": "Botón, abajo a la derecha",
         "licences.title": "Encima del texto de las licencias",
         "licences.close": "Botón, debajo del texto",
       },
@@ -78,15 +78,15 @@ const applications = [
     parts: {
       "Siempre a la vista": {
         title: "Título de la ventana",
-        brand: "Debajo del título",
-        testBuild: "Arriba a la derecha",
-        "licences.open": "Botón, al lado del anterior",
+        brand: "Debajo del logo",
+        testBuild: "Abajo a la izquierda, y en la barra de la sesión",
+        "licences.open": "Botón, abajo a la derecha",
         "licences.title": "Encima del texto de las licencias",
         "licences.close": "Botón, debajo del texto",
       },
       "La clave": {
         "key.title": "La primera vez",
-        "key.hint": "Debajo del campo",
+        "key.hint": "Debajo del título",
         "key.save": "Botón",
         "key.cancel": "Botón, si ya había una",
         "key.invalid": "Lo que se pegó no es una clave",
@@ -94,7 +94,7 @@ const applications = [
       },
       "El código del cliente": {
         "code.title": "Título",
-        "code.hint": "Debajo del campo",
+        "code.hint": "Debajo del título",
         "code.connect": "Botón",
         "code.changeKey": "Botón",
         "ended.malformedCode": "Faltan o sobran números",

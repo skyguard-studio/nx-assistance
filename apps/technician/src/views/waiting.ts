@@ -10,7 +10,11 @@ export function waitingView(actions: Actions): View<WaitingState> {
   const hint = element("p", "hint");
   const cancel = button(es.waiting.cancel, "", () => actions.finish());
   return {
-    root: element("section", "waiting", element("div", "spinner"), title, hint, cancel),
+    root: element(
+      "section",
+      "",
+      element("div", "card waiting", element("div", "spinner"), title, hint, cancel),
+    ),
     update: ({ phase }) => {
       write(title, es.waiting[phase]);
       write(hint, phase === "consent" ? es.waiting.consentHint : "");

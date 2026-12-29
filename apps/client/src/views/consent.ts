@@ -23,7 +23,7 @@ export const consentView: View<ConsentState> = ({ request, technician }, actions
   // No button has the focus: a space on its way must not press any.
   return element(
     "section",
-    "consent",
+    "card",
     element("h1", "", ...withName(es.consent.title, technician)),
     element("p", "unverified", es.consent.unverified),
     element(

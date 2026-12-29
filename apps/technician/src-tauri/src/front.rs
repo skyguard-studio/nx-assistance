@@ -4,7 +4,7 @@ use std::path::Path;
 
 use nx_shell::{Crashed, Texts, guarded, watch_page};
 use tauri::window::Color;
-use tauri::{AppHandle, Manager, WindowEvent};
+use tauri::{AppHandle, Manager, Theme, WindowEvent};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::signal::Request;
@@ -50,7 +50,8 @@ pub fn open(
     let window = guarded(app, MAIN, "index.html", texts, data)
         .inner_size(1100.0, 720.0)
         .min_inner_size(640.0, 480.0)
-        .background_color(Color(0xf2, 0xf1, 0xf5, 0xff))
+        .theme(Some(Theme::Dark))
+        .background_color(Color(0x06, 0x04, 0x0c, 0xff))
         .center()
         .prevent_overflow()
         .additional_browser_args(BROWSER_ARGUMENTS)

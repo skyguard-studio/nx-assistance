@@ -5,7 +5,7 @@ import type { ActiveState } from "../state";
 
 export const activeView: View<ActiveState> = (state, actions) => {
   if (state.phase === "finishing") {
-    return element("section", "active", element("h1", "", es.active.finishing));
+    return element("section", "card", element("h1", "", es.active.finishing));
   }
   const connected = state.phase === "connected";
   const finish = button(es.active.finish, "finish", "stop", () => {
@@ -14,7 +14,7 @@ export const activeView: View<ActiveState> = (state, actions) => {
   });
   const view = element(
     "section",
-    connected ? "active connected" : "active",
+    connected ? "card connected" : "card",
     element("h1", "", ...withName(es.active[state.phase], state.technician)),
   );
   if (connected) {

@@ -1,6 +1,7 @@
 import type { Actions } from "./actions";
 import { element } from "./dom";
 import es from "./i18n/es.json";
+import { licences } from "./licences";
 import { rust } from "./rust";
 import { shower } from "./show";
 import { type Event, initial, type KeyProblem, reduce } from "./state";
@@ -11,6 +12,7 @@ const byId = (id: string) => document.getElementById(id)!;
 document.title = es.title;
 byId("brand").append(element("strong", "", es.title), element("span", "", es.brand));
 byId("test-build").textContent = es.testBuild;
+const closeLicences = licences(byId("licences") as HTMLButtonElement);
 
 let state = initial;
 let visit: Visit | undefined;
@@ -18,6 +20,7 @@ let visit: Visit | undefined;
 const hear = (event: Event) => {
   const before = state;
   state = reduce(state, event);
+  if (state.view !== before.view) closeLicences();
   document.body.classList.toggle("in-session", state.view === "session");
   if (state !== before || event.type === "opened") show(state);
 };

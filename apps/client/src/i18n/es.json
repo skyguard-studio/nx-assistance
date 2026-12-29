@@ -2,6 +2,11 @@
   "title": "NX Assistance",
   "brand": "NX Computer",
   "testBuild": "Versión de prueba: no usar con clientes",
+  "licences": {
+    "open": "Licencias",
+    "title": "Licencias de otros programas que usa NX Assistance",
+    "close": "Cerrar"
+  },
   "someone": "Un técnico",
   "code": {
     "title": "Dictá este código a tu técnico",

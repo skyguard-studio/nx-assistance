@@ -15,6 +15,9 @@ En `apps/client/src/i18n/es.json`.
 | NX Assistance | Título de la ventana | `title` |
 | NX Computer | Debajo del título | `brand` |
 | Versión de prueba: no usar con clientes | Arriba a la derecha | `testBuild` |
+| Licencias | Botón, al lado del anterior | `licences.open` |
+| Licencias de otros programas que usa NX Assistance | Encima del texto de las licencias | `licences.title` |
+| Cerrar | Botón, debajo del texto | `licences.close` |
 
 ### El código
 
@@ -89,6 +92,9 @@ En `apps/technician/src/i18n/es.json`.
 | NX Assistance Técnico | Título de la ventana | `title` |
 | NX Computer | Debajo del título | `brand` |
 | Versión de prueba: no usar con clientes | Arriba a la derecha | `testBuild` |
+| Licencias | Botón, al lado del anterior | `licences.open` |
+| Licencias de otros programas que usa NX Assistance | Encima del texto de las licencias | `licences.title` |
+| Cerrar | Botón, debajo del texto | `licences.close` |
 
 ### La clave
 

@@ -2,6 +2,11 @@
   "title": "NX Assistance Técnico",
   "brand": "NX Computer",
   "testBuild": "Versión de prueba: no usar con clientes",
+  "licences": {
+    "open": "Licencias",
+    "title": "Licencias de otros programas que usa NX Assistance",
+    "close": "Cerrar"
+  },
   "code": {
     "title": "Código del cliente",
     "hint": "Los 12 números que te dicta.",

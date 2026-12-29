@@ -19,6 +19,9 @@ const applications = [
         title: "Título de la ventana",
         brand: "Debajo del título",
         testBuild: "Arriba a la derecha",
+        "licences.open": "Botón, al lado del anterior",
+        "licences.title": "Encima del texto de las licencias",
+        "licences.close": "Botón, debajo del texto",
       },
       "El código": {
         "code.preparing": "Al abrir, un momento",
@@ -77,6 +80,9 @@ const applications = [
         title: "Título de la ventana",
         brand: "Debajo del título",
         testBuild: "Arriba a la derecha",
+        "licences.open": "Botón, al lado del anterior",
+        "licences.title": "Encima del texto de las licencias",
+        "licences.close": "Botón, debajo del texto",
       },
       "La clave": {
         "key.title": "La primera vez",

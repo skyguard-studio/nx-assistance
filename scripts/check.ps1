@@ -97,6 +97,8 @@ try {
         $parts = @($programs | Sort-Object { $_.Name -notlike '*-transport-*' } | ForEach-Object {
             New-Part $_.Name 300 """$($_.File)""" -Folder $_.Folder
         }) + $parts
+        # Here because it reads the libraries, which by now have been downloaded.
+        $parts += New-Part 'avisos-de-terceros' 120 'node scripts/licencias.mjs --comprobar'
         $parts += New-Part 'pruebas-doc' 300 "cargo test --locked --workspace $simulated --doc"
     }
     $failed += Invoke-Parts $parts -AtOnce 3

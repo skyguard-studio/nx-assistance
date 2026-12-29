@@ -22,7 +22,7 @@ Es la primera de cinco: ver la pantalla y controlar el mouse y el teclado con un
 | `crates/server` | El servidor que presenta a las dos PC |
 | `crates/agent`, `media`, `input`, `transport`, `signal`, `trust`, `protocol`, `shell` | Las partes de las aplicaciones |
 | `deploy` | Cómo poner en marcha el servidor y el relé |
-| `scripts` | Comprobar todo y hacer los programas |
+| `scripts` | Probar en una PC, comprobar todo y hacer los programas |
 | `tools/latency-probe` | Con lo que se midió el retraso |
 | `docs` | [Pruebas a mano](docs/pendientes-manuales.md), [textos](docs/textos.md), [mediciones](docs/mediciones/etapa-1.md), [decisiones](docs/decisiones-etapa-1.md), [diseño y plan](docs/superpowers) |
 
@@ -37,7 +37,15 @@ Windows 10 u 11 de 64 bits, con:
 
 ## Probar todo en una sola PC
 
-En PowerShell, desde esta carpeta. La primera vez, las páginas:
+En PowerShell, desde esta carpeta:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\probar.ps1
+```
+
+Hace los programas, abre las dos aplicaciones con un servidor propio y dice cómo seguir. No necesita internet ni otra PC.
+
+Para desarrollar, lo mismo a mano. La primera vez, las páginas:
 
 ```powershell
 foreach ($app in 'client', 'technician') { Push-Location apps\$app; npm ci; npm run build; Pop-Location }
@@ -92,3 +100,5 @@ Deja en `dist` las dos aplicaciones, con esa dirección adentro, y el servidor p
 ## Licencia
 
 El código se publica solo para consulta. Todos los derechos son de NX Computer: ver [LICENSE](LICENSE).
+
+Las aplicaciones incluyen bibliotecas de otros autores, cada una con su licencia: ver [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), o el botón "Licencias" de cada una. Cuando cambia una biblioteca se hace de nuevo con `node scripts/licencias.mjs`.

@@ -241,6 +241,53 @@ button:disabled {
   outline-offset: 3px;
 }
 
+/* What nobody needs to look at while asking for help. */
+#licences {
+  min-height: 0;
+  padding: 0.25rem 0.5rem;
+  border-color: transparent;
+  background: none;
+  color: var(--text-soft);
+  font-size: inherit;
+  font-weight: 400;
+  text-decoration: underline;
+}
+
+dialog {
+  width: min(60rem, 100% - 2rem);
+  height: calc(100% - 2rem);
+  margin: auto;
+  padding: 1.25rem;
+  border: 0;
+  border-radius: var(--round);
+  background: var(--surface);
+  color: var(--text);
+}
+
+dialog[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  justify-items: start;
+  gap: 1rem;
+}
+
+dialog::backdrop {
+  background: rgb(20 18 23 / 0.45);
+}
+
+h2 {
+  font-size: 1.25rem;
+  line-height: 1.3;
+}
+
+pre {
+  justify-self: stretch;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 0.875rem/1.45 Consolas, monospace;
+}
+
 /* The notice: 320 x 56 of its own, whatever the size of the text. */
 .notice {
   height: 100vh;

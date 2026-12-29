@@ -169,7 +169,7 @@ Para instantes cada 5 ms de toda la medición: cuánto falta hasta que se muestr
 
 ### Antes y después
 
-"Antes" es el código de la Tarea 5 (`26a6aea`) con la sonda nueva. Las 24 ejecuciones son de 200 muestras, de a una; salvo la primera de "antes" en `lan`, que es de unas horas antes, se alternaron. Tiempos en ms.
+"Antes" es el código de la Tarea 5 (`92f1b54`) con la sonda nueva. Las 24 ejecuciones son de 200 muestras, de a una; salvo la primera de "antes" en `lan`, que es de unas horas antes, se alternaron. Tiempos en ms.
 
 | Ejecución | Clics p50 / p95 / máx. | Hasta `presentedAt` p50 / p95 | Cualquier instante p50 / p95 / máx. | Tiempo con más de 250 ms | fps | Parada |
 |---|---|---|---|---|---|---|
@@ -337,7 +337,7 @@ En `software`, la mediana sale de 1 a 8 ms peor que en las tres ejecuciones de a
 
 Porcentaje de un núcleo, en release y por 127.0.0.1. Entre paréntesis, las imágenes que llegaron.
 
-| Caso | Antes (`26a6aea`) | Ahora |
+| Caso | Antes (`92f1b54`) | Ahora |
 |---|---|---|
 | 0,6 Mbps | 2,1 % (891 de 901) | 1,8 % (900 de 901) |
 | 10 Mbps | 3,1 % (336 de 901) | 7,2 % (898 de 901) |
@@ -352,7 +352,7 @@ A 20 Mbps queda lejos del 25 %. Durante una avalancha ocupa un núcleo entero, i
 
 ### Condiciones
 
-- El mismo equipo de arriba, sin nadie usándolo, con el procesador casi siempre al 1 o 2 % antes de cada ejecución. Release, 200 muestras por ejecución, de a una y alternando "antes" (`dd919bf`) y "después". En las tres últimas rondas se empezó por "después".
+- El mismo equipo de arriba, sin nadie usándolo, con el procesador casi siempre al 1 o 2 % antes de cada ejecución. Release, 200 muestras por ejecución, de a una y alternando "antes" (`c5b0eae`) y "después". En las tres últimas rondas se empezó por "después".
 - **Monitor principal a 1920 × 1080 y 59,94 Hz**, y un segundo a 1280 × 720 y 60 Hz. Más arriba, el equipo de la Tarea 5 dice que el monitor estaba a 1280 × 720. Windows, consultado con `Win32_VideoController`, solo nombra el segundo, así que puede que aquella línea lo tomara por el principal. No se pudo comprobar. Aquí se midió con lo que ve la captura.
 
 ### Antes y después
@@ -404,7 +404,7 @@ Con dos rondas, `software` y `loss` parecían algo peores, así que se hicieron 
 - **`loss`** varía mucho de una vez a otra: su p95 va de 179 a 247 ms antes y de 167 a 233 después, con medias de 203 y 199.
 - **`internet`** sale hoy de 127 a 137 ms también con el código de antes, cuando la Tarea 5b midió de 121 a 129. No es por este cambio. La causa no se buscó. Queda poco margen hasta los 140.
 
-Tras la revisión cambió el bucle (abajo se explica qué), así que se midió de nuevo, alternando, `aadf268` ("antes") contra la versión corregida. Sigue igual:
+Tras la revisión cambió el bucle (abajo se explica qué), así que se midió de nuevo, alternando, `2333797` ("antes") contra la versión corregida. Sigue igual:
 
 | Ejecución | Clics p50 / p95 / máx. | Cualquier instante p50 / p95 / máx. | Tiempo con más de 250 ms | fps | Parada | Keyframe (KB) | Etapa de WebView2, p50 |
 |---|---|---|---|---|---|---|---|
@@ -494,9 +494,9 @@ Con la pantalla quieta no se codifica ni se envía nada, solo se mira cada 1 ms 
 
 ### Condiciones
 
-- El mismo equipo y monitor de la Tarea 8c. Release, 200 muestras por ejecución, de a una y alternando "antes" (`a9d64e4`) y "después". Con el procesador casi siempre al 1 o 2 % antes de cada ejecución, y sin nadie usando el equipo salvo en tres, en las que alguien lo tocó mientras medía: `internet` después 2, `software` antes 2 y `slow` después 1.
+- El mismo equipo y monitor de la Tarea 8c. Release, 200 muestras por ejecución, de a una y alternando "antes" (`92b5c08`) y "después". Con el procesador casi siempre al 1 o 2 % antes de cada ejecución, y sin nadie usando el equipo salvo en tres, en las que alguien lo tocó mientras medía: `internet` después 2, `software` antes 2 y `slow` después 1.
 - La sonda tiene un perfil más, `slow`: una red simulada de 1,5 Mbps y 40 ms. Se puso también en el "antes".
-- `loss` y `slow` "después" son del código final, tres ejecuciones de cada uno, medidas aparte y alternando con el código que limitaba las imágenes por segundo (`46c0d8a`), que está más abajo. Los otros tres perfiles se midieron con ese código: su estimación queda en 6 Mbps o más casi todo el tiempo, y ahí no había límite. `lan` se repitió una vez con el código final: p95 de 82,9 ms con 57,2 fps.
+- `loss` y `slow` "después" son del código final, tres ejecuciones de cada uno, medidas aparte y alternando con el código que limitaba las imágenes por segundo (`4de621b`), que está más abajo. Los otros tres perfiles se midieron con ese código: su estimación queda en 6 Mbps o más casi todo el tiempo, y ahí no había límite. `lan` se repitió una vez con el código final: p95 de 82,9 ms con 57,2 fps.
 
 ### Antes y después
 
@@ -543,7 +543,7 @@ Con la pantalla quieta no se codifica ni se envía nada, solo se mira cada 1 ms 
 
 En ms. Los promedios de los p95 de los clics: `lan`, de 86 a 83; `internet`, de 134 a 127; `loss`, de 198 a 211; `software`, de 82 a 82; `slow`, de 347 a 345. El de `loss` cambia mucho de una ejecución a otra, de 155 a 280 entre todas las que se hicieron con un código u otro: con 200 clics y un 5 % de paquetes perdidos, cae justo en el borde de los que tocan una pérdida. Las dos primeras ejecuciones de "después" de `lan`, `internet` y `software` son de antes de otra corrección, que solo afecta a redes de menos de 3 Mbps.
 
-**En `loss` la tabla parece peor, y no lo es.** El tiempo con más de 250 ms pasa en ella de entre 0 y 0,2 % a entre 0,9 y 1,3 %, y el peor instante, de 248 a 344 ms a 428 a 685. Pero los dos lados son de sesiones distintas, y entre sesiones cambia mucho. Repetido alternando las dos versiones, 12 ejecuciones de `a9d64e4` y 12 de `be17296`, sin nadie en el equipo (27 de diciembre, desde las 19:05). Promedios:
+**En `loss` la tabla parece peor, y no lo es.** El tiempo con más de 250 ms pasa en ella de entre 0 y 0,2 % a entre 0,9 y 1,3 %, y el peor instante, de 248 a 344 ms a 428 a 685. Pero los dos lados son de sesiones distintas, y entre sesiones cambia mucho. Repetido alternando las dos versiones, 12 ejecuciones de `92b5c08` y 12 de `b399093`, sin nadie en el equipo (27 de diciembre, desde las 19:05). Promedios:
 
 | `loss` | Clics p50 / p95 | Cualquier instante p95 / máx. | Tiempo con más de 250 ms | fps |
 |---|---|---|---|---|
@@ -675,7 +675,7 @@ Varias películas con ruido, cada una en un sitio de la página, con su propio r
 | Las mismas, software | 60,0 | 60,0 | a los 0,65 s | ninguno en 26 s | 34 ms |
 | 2 de 900 × 600 a 15 por segundo, 1 Mbps, software | 30,0 | 30,0 | a los 1,10 s | ninguno en 26 s | 42 ms |
 
-Hasta `be17296` se comparaba lo que juntaba cada imagen. Las pequeñas salen más seguido y juntan menos, así que varias cosas en sitios distintos parecían terminar: con películas parecidas, las de los dos primeros casos iban y venían cada 10 s (6,7 y 4,6 imágenes por segundo) y las del tercero y el cuarto no se achicaban nunca (13,3 y 12,9).
+Hasta `b399093` se comparaba lo que juntaba cada imagen. Las pequeñas salen más seguido y juntan menos, así que varias cosas en sitios distintos parecían terminar: con películas parecidas, las de los dos primeros casos iban y venían cada 10 s (6,7 y 4,6 imágenes por segundo) y las del tercero y el cuarto no se achicaban nunca (13,3 y 12,9).
 
 **Lo que cuesta un intento que falla**: entre 1,1 y 1,3 s con pocas imágenes a 1 Mbps, y en medio un hueco de hasta 1 s. A 2,5 Mbps solo se vio uno, de cuatro películas y antes de la última corrección: 1,1 s, con un hueco de 577 ms. En la prueba con casos al azar, con una conexión simulada, nunca pasa de 2 s a 2,5 Mbps ni de 3 a 1.
 
@@ -715,7 +715,7 @@ De 1,25 a 12,5 Mbps con una película suave, y de 4,8 a 12 con una de ruido, por
 
 ### El cursor animado
 
-Una forma nueva cada 50 ms, a 1 Mbps y en una sesión entera, con imágenes simuladas a 60 por segundo. Entre los 6 y los 14 s, dos ejecuciones de cada una; "antes" es `a9d64e4`:
+Una forma nueva cada 50 ms, a 1 Mbps y en una sesión entera, con imágenes simuladas a 60 por segundo. Entre los 6 y los 14 s, dos ejecuciones de cada una; "antes" es `92b5c08`:
 
 | | Antes: imágenes por segundo | Antes: estimación (kbps) | Ahora: imágenes por segundo | Ahora: estimación (kbps) |
 |---|---|---|---|---|

@@ -74,7 +74,7 @@ En el orden en que se tomaron y con las palabras de ese momento, bastante técni
 ### Tarea 1: mensajes
 
 7. resume_token, contenido de teclas y píxeles también se ocultan en Debug — el spec prohíbe teclas e imágenes en registros y el token permite retomar una sesión — costo: depurar es algo más incómodo.
-8. Se acepta el trailer con el modelo que hizo el trabajo — es atribución correcta — costo: ninguno.
+8. Los commits llevan solo el nombre de su autor — así lo pediste al publicar el código — costo: ninguno.
 
 ### Tarea 2: captura
 
@@ -173,7 +173,7 @@ En el orden en que se tomaron y con las palabras de ese momento, bastante técni
 77. "no más de un cambio cada 5 s" vale como promedio — el texto a tamaño completo no puede esperar — costo: dos cambios seguidos en 1 s, cada 10 s como mucho.
 78. Los 6 menores entran en la ronda 1 — mismo código y pocas líneas — costo: ronda algo más larga.
 79. Tamaño después de desplazar: a lo sumo 1 s para volver si lo que sigue cabe solo; sin reintentos periódicos visibles (máx. uno cada 30 s) — costo si está mal: borroso hasta 30 s en algún caso raro.
-80. Se acepta be17296 (fuera de los hallazgos): una película que cabe ya no se achica al abrirse con la página, a cambio de que a 1 Mbps por hardware lo muy rápido se achique a los 1,24-1,42 s (antes 0,88-1,24) — el texto borroso mientras dure un video molesta más que 0,3 s de demora al desplazar en la red más lenta — costo si está mal: quitar `is_less` en motion.rs.
+80. Se acepta b399093 (fuera de los hallazgos): una película que cabe ya no se achica al abrirse con la página, a cambio de que a 1 Mbps por hardware lo muy rápido se achique a los 1,24-1,42 s (antes 0,88-1,24) — el texto borroso mientras dure un video molesta más que 0,3 s de demora al desplazar en la red más lenta — costo si está mal: quitar `is_less` en motion.rs.
 81. Se acepta que una película que cambia tanto como el movimiento justo anterior, sin pausa de 0,3 s, quede chica hasta que pare — caso raro, solo con menos de 3 Mbps — costo: borroso en ese caso.
 82. Además de comparar lugares sobre un tiempo fijo, un error de la regla tiene que costar poco: vuelve a achicar enseguida, y un intento a tamaño completo a los 30 s, 60, 120, 240 — es la tercera señal que falla en un caso no probado; así nada que quepa queda borroso para siempre — costo si está mal: un tirón de 2-3 s cada 30 s o más con video que no cabe.
 83. Límite de 2 h a la búsqueda de la regla; si no sale, BLOCKED y decido yo (salida prevista: volver a tamaño completo solo con los intentos).

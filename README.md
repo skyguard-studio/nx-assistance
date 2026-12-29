@@ -88,3 +88,7 @@ powershell -ExecutionPolicy Bypass -File scripts\release.ps1 -Server wss://nx.mi
 ```
 
 Deja en `dist` las dos aplicaciones, con esa dirección adentro, y el servidor para Linux. Las dos se copian y se abren, sin instalar nada. Al cerrarlas no dejan nada en la PC, salvo la clave del técnico en la suya.
+
+## Licencia
+
+El código se publica solo para consulta. Todos los derechos son de NX Computer: ver [LICENSE](LICENSE).

@@ -132,8 +132,12 @@ async fn old_offer_cannot_resume() {
 async fn only_an_offer_or_the_end_is_heard_meanwhile() {
     let _frozen = freeze();
     let server = FakeServer::start().await;
+    let [lost, other] = [EndReason::ConnectionLost, EndReason::Security].map(|r| encode(&r));
     for (kind, body, reason) in [
         (Some(Kind::End), &b""[..], EndReason::TechnicianFinished),
+        (Some(Kind::End), &*lost, EndReason::ConnectionLost),
+        // The rest is not for the technician to say.
+        (Some(Kind::End), &*other, EndReason::TechnicianFinished),
         (Some(Kind::Answer), b"", EndReason::Security),
         (Some(Kind::Rejected), b"", EndReason::Security),
         (Some(Kind::Offer), b"not an offer", EndReason::Security),

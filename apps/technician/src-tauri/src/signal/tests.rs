@@ -23,6 +23,7 @@ const KEY_HASH: &str =
 const OFFER: &str =
     "v=0 the offer\r\na=candidate:1 1 udp 2122 hidden-name.local 50123 typ host\r\n";
 const ANSWER: &str = "v=0 the answer";
+const LEAVES: Request = Request::Finish { lost: false };
 /// Real time that anything may take.
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -305,9 +306,13 @@ impl Wire {
 
     /// It says that the technician has finished, sealed, and leaves.
     async fn told_and_left(&mut self, channel: &mut SecureChannel) {
+        self.told(channel, EndReason::TechnicianFinished).await;
+    }
+
+    /// The same, with that reason.
+    async fn told(&mut self, channel: &mut SecureChannel, reason: EndReason) {
         let (kind, body) = channel.open(&self.relayed().await).unwrap();
-        assert_eq!(kind, Kind::End);
-        assert_eq!(body, encode(&EndReason::TechnicianFinished));
+        assert_eq!((kind, body), (Kind::End, encode(&reason)));
         self.left().await;
     }
 }
@@ -367,7 +372,7 @@ async fn the_page_gets_the_answer_of_the_client_through_the_real_server() {
     assert_eq!(settled(answer).await, Ok(Accepted { sdp, control }));
 
     // The place is free again as soon as the technician leaves.
-    program.ask(Request::Finish);
+    program.ask(LEAVES);
     assert!(matches!(
         soon(host.next()).await,
         Some(FromServer::Relay { .. })
@@ -667,7 +672,7 @@ async fn the_technician_can_leave_at_any_moment() {
     for reload in [false, true] {
         let leave = |program: &mut Program| match reload {
             true => program.load_page(),
-            false => program.ask(Request::Finish),
+            false => program.ask(LEAVES),
         };
 
         // While the server answers, which may have already given the place. It is
@@ -727,6 +732,21 @@ async fn the_technician_can_leave_at_any_moment() {
     }
 }
 
+/// The page gives up at the same time as this side does, or before.
+#[tokio::test]
+async fn the_client_hears_whether_the_connection_was_lost() {
+    let server = FakeServer::start().await;
+    // It never connected.
+    let (program, mut wire, mut channel) = server.answered().await;
+    program.ask(Request::Finish { lost: true });
+    wire.told(&mut channel, EndReason::ConnectionLost).await;
+
+    // It did not come back after a cut.
+    let (program, mut wire, mut channel) = server.lost().await;
+    program.ask(Request::Finish { lost: true });
+    wire.told(&mut channel, EndReason::ConnectionLost).await;
+}
+
 #[tokio::test]
 async fn the_keyboard_is_for_a_session_with_control() {
     let server = FakeServer::start().await;
@@ -737,7 +757,7 @@ async fn the_keyboard_is_for_a_session_with_control() {
     for request in [Request::ImageFocus(true), Request::ImageFocus(false)] {
         program.ask(request);
     }
-    program.ask(Request::Finish);
+    program.ask(LEAVES);
     program.ask(Request::ImageFocus(true));
     settled(program.offer(OFFER)).await.unwrap_err();
     let hooks = program.hooks.lock().unwrap().clone();
@@ -791,10 +811,10 @@ async fn every_wait_ends() {
     tokio::time::advance(CONNECT_WITHIN + PAGE_LATE_BY).await;
     let reason = Problem::ConnectionLost;
     assert_eq!(program.event().await, PageEvent::Ended { reason });
-    wire.told_and_left(&mut channel).await;
+    wire.told(&mut channel, EndReason::ConnectionLost).await;
 
     // Once connected there is no limit, and the place is kept for a cut.
-    let (mut program, mut wire, _channel) = server.answered().await;
+    let (mut program, mut wire, mut channel) = server.answered().await;
     program.ask(Request::Connected);
     program.event().await;
     for _ in 0..4 {
@@ -811,14 +831,13 @@ async fn every_wait_ends() {
     wire.ping().await;
     tokio::time::advance(RECOVER_WITHIN - Duration::from_secs(1)).await;
     let answer = program.offer(OFFER);
-    wire.relayed().await;
+    channel.open(&wire.relayed().await).unwrap();
     tokio::time::advance(Duration::from_secs(1)).await;
     let reason = Problem::ConnectionLost;
     assert_eq!(settled(answer).await, Err(reason));
     assert_eq!(program.event().await, PageEvent::Ended { reason });
     // The client's PC hears of it too.
-    wire.relayed().await;
-    wire.left().await;
+    wire.told(&mut channel, EndReason::ConnectionLost).await;
 }
 
 /// The cut may have taken it too, and it says nothing.

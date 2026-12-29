@@ -258,6 +258,16 @@ fn blame(error: TransportError) -> EndReason {
     }
 }
 
+/// Why the technician says that it ends. The person only has to know whether it
+/// was the connection: the rest is not for the technician to say, and whatever it
+/// says, or this side does not understand, it has finished.
+fn ending(said: Option<EndReason>) -> EndReason {
+    match said {
+        Some(EndReason::ConnectionLost) => EndReason::ConnectionLost,
+        _ => EndReason::TechnicianFinished,
+    }
+}
+
 /// Whether it is of any use to the technician.
 fn is_told(reason: EndReason) -> bool {
     matches!(
@@ -310,7 +320,7 @@ impl Detour {
                     let offer = Offer::new(sdp, &self.channel);
                     offer.ok_or(EndReason::Security).map(Some)
                 }
-                Ok((Kind::End, _)) => Err(EndReason::TechnicianFinished),
+                Ok((Kind::End, reason)) => Err(ending(decode_channel(&reason).ok())),
                 _ => Err(EndReason::Security),
             },
             // From now on it could only bring messages of others, who can do
@@ -559,7 +569,7 @@ impl Connection<'_> {
                 }
             }
             Channel::Control => match decode_channel(data) {
-                Ok(ControlMessage::End { .. }) => Err(EndReason::TechnicianFinished),
+                Ok(ControlMessage::End { reason }) => Err(ending(Some(reason))),
                 // The others are for this side to say.
                 _ => Err(EndReason::Security),
             },

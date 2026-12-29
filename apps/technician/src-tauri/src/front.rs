@@ -63,7 +63,7 @@ pub fn open(
         } else {
             // Its session went with it. The keyboard must not wait for the page
             // that takes its place.
-            to_desk.ask(Request::Finish);
+            to_desk.ask(Request::Finish { lost: false });
         }
     })?;
     Ok(window.hwnd()?.0 as isize)

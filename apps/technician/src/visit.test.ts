@@ -122,6 +122,7 @@ it("gives up if there is no connection in 30 s", async () => {
   expect(ended()).toEqual([]);
   await vi.advanceTimersByTimeAsync(1);
   expect(ended()).toEqual([{ type: "ended", reason: "connectionLost" }]);
+  expect(rust.finish.mock.calls).toEqual([[{ lost: true }]]);
   // Once there is one, it has no such limit.
   visit = new Visit(rust as unknown as Rust, (event) => events.push(event));
   await connected();
@@ -163,6 +164,7 @@ it("lets go of everything and says goodbye when the technician finishes", async 
     ["control", { type: "end", reason: "technicianFinished" }],
   ]);
   expect(ended()).toEqual([{ type: "ended", reason: "cancelled" }]);
+  expect(rust.finish.mock.calls).toEqual([[{ lost: false }]]);
 });
 
 it("can be left at any moment, and what comes late does nothing", async () => {
@@ -243,7 +245,7 @@ it("tries again every 8 s, and gives up at 30", async () => {
   expect(ended()).toEqual([]);
   await vi.advanceTimersByTimeAsync(1);
   expect(ended()).toEqual([{ type: "ended", reason: "connectionLost" }]);
-  expect(rust.finish).toHaveBeenCalledOnce();
+  expect(rust.finish.mock.calls).toEqual([[{ lost: true }]]);
   await vi.advanceTimersByTimeAsync(60_000);
   expect(peers()).toHaveLength(5);
   expect(peers().every((peer) => peer.close.mock.calls.length === 1)).toBe(true);
@@ -283,7 +285,7 @@ it("can be left while it comes back", async () => {
   await vi.advanceTimersByTimeAsync(0);
   await visit.finish();
   expect(ended()).toEqual([{ type: "ended", reason: "cancelled" }]);
-  expect(rust.finish).toHaveBeenCalledOnce();
+  expect(rust.finish.mock.calls).toEqual([[{ lost: false }]]);
   await vi.advanceTimersByTimeAsync(60_000);
   expect(peers()).toHaveLength(2);
 });

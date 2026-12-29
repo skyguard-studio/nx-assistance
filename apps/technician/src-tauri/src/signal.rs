@@ -73,8 +73,9 @@ pub enum Request {
     Lost,
     /// Whether what the technician types is for the image.
     ImageFocus(bool),
-    /// The technician leaves, at any moment.
-    Finish,
+    /// The page is done with the client's PC, at any moment: the technician
+    /// leaves or, if it is `lost`, there is no connection, or there never was.
+    Finish { lost: bool },
     /// The person closes the window, or Windows does.
     Close,
     /// The page has nothing left to finish.
@@ -130,7 +131,7 @@ pub async fn run<S: Surroundings>(
         }
     }
     info!("closing");
-    if let Some(line) = desk.finish() {
+    if let Some(line) = desk.finish(EndReason::TechnicianFinished) {
         let _ = timeout(LEAVE_WITHIN, line.signal.leave()).await;
     }
 }
@@ -270,7 +271,7 @@ impl<S: Surroundings> Desk<S> {
         match request {
             Request::Watch(page) => {
                 // Whatever the page before was doing went with it.
-                self.leave();
+                self.leave(EndReason::TechnicianFinished);
                 self.page = Some(page);
             }
             Request::Connect { code, reply } => match self.connect(&code) {
@@ -296,7 +297,10 @@ impl<S: Surroundings> Desk<S> {
                     hook.image_focus(has_it);
                 }
             }
-            Request::Finish => self.leave(),
+            Request::Finish { lost } => self.leave(match lost {
+                true => EndReason::ConnectionLost,
+                false => EndReason::TechnicianFinished,
+            }),
             Request::Close | Request::Closed => {}
         }
     }
@@ -431,7 +435,7 @@ impl<S: Surroundings> Desk<S> {
                 Stage::Answered { .. } | Stage::Lost { .. } => {
                     // The client's PC may still be waiting.
                     if let Some(line) = self.stage.line() {
-                        line.say_goodbye();
+                        line.say_goodbye(EndReason::ConnectionLost);
                     }
                     self.end(Problem::ConnectionLost);
                 }
@@ -559,13 +563,13 @@ impl<S: Surroundings> Desk<S> {
     }
 
     /// The technician leaves. What was on its way still goes, by itself.
-    fn leave(&mut self) {
-        drop(self.finish());
+    fn leave(&mut self, reason: EndReason) {
+        drop(self.finish(reason));
     }
 
-    /// Ends everything from this side, and returns the place in the server, if
-    /// there still is one: dropping it leaves it.
-    fn finish(&mut self) -> Option<Line> {
+    /// Ends everything from this side, tells the client's PC why, and returns the
+    /// place in the server, if there still is one: dropping it leaves it.
+    fn finish(&mut self, reason: EndReason) -> Option<Line> {
         match std::mem::replace(&mut self.stage, Stage::Idle) {
             Stage::Idle => None,
             Stage::Joining {
@@ -587,19 +591,19 @@ impl<S: Surroundings> Desk<S> {
                 mut line, reply, ..
             } => {
                 let _ = reply.send(Err(Problem::Cancelled));
-                line.say_goodbye();
+                line.say_goodbye(reason);
                 Some(line)
             }
             Stage::Lost {
                 mut line, offered, ..
             } => {
                 offered.fails(Problem::Cancelled);
-                line.say_goodbye();
+                line.say_goodbye(reason);
                 Some(line)
             }
             Stage::Answered { line, .. } | Stage::Connected { line, .. } => {
                 let mut line = line?;
-                line.say_goodbye();
+                line.say_goodbye(reason);
                 Some(line)
             }
         }
@@ -641,9 +645,11 @@ impl Line {
         Ok(())
     }
 
-    fn say_goodbye(&mut self) {
+    /// The person at the client's PC reads one thing or the other: that the
+    /// technician has finished, or that the connection was lost.
+    fn say_goodbye(&mut self, reason: EndReason) {
         // It fails if the channel is of no use any more.
-        let _ = self.send(Kind::End, &encode(&EndReason::TechnicianFinished));
+        let _ = self.send(Kind::End, &encode(&reason));
     }
 }
 

@@ -33,8 +33,9 @@ export const rust = {
   /** Whether what the technician types is for the client's PC: then also what
    * Windows would take for itself. */
   imageFocus: (hasIt: boolean) => void invoke("image_focus", { hasIt }),
-  /** Leaves the client's PC, whatever was going on. */
-  finish: () => void invoke("finish"),
+  /** Leaves the client's PC, whatever was going on. `lost` if it is because there
+   * is no connection to it, which is not the same for whoever is there. */
+  finish: (why: { lost: boolean }) => void invoke("finish", why),
   closed: () => void invoke("closed"),
 };
 

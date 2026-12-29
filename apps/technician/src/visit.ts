@@ -59,7 +59,7 @@ export class Visit {
     let problem: Problem = "noService";
     try {
       this.#ice = await this.#rust.connect(code);
-      if (this.#isOver) return this.#rust.finish();
+      if (this.#isOver) return this.#rust.finish({ lost: false });
       const peer = this.#open();
       this.#tell({ type: "joined" });
       await this.#offer(peer, () => {
@@ -89,7 +89,7 @@ export class Visit {
     if (this.#isOver) return;
     this.#isOver = true;
     // Before anything that may fail: it also gives the keyboard back.
-    this.#rust.finish();
+    this.#rust.finish({ lost: reason === "connectionLost" });
     clearTimeout(this.#patience);
     this.#disconnect();
     this.#tell({ type: "ended", reason });

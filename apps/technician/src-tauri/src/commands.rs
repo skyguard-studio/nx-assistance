@@ -56,8 +56,8 @@ pub fn image_focus(has_it: bool, door: State<'_, Door>) {
 }
 
 #[tauri::command]
-pub fn finish(door: State<'_, Door>) {
-    door.ask(Request::Finish);
+pub fn finish(door: State<'_, Door>, lost: bool) {
+    door.ask(Request::Finish { lost });
 }
 
 #[tauri::command]

@@ -15,6 +15,7 @@
 //! one before was doing. Every wait has a limit.
 
 use std::future::pending;
+use std::net::IpAddr;
 use std::pin::{Pin, pin};
 use std::time::Duration;
 
@@ -326,6 +327,12 @@ impl<S: Surroundings> Desk<S> {
         }
         self.stage = match std::mem::replace(&mut self.stage, Stage::Idle) {
             Stage::Ready { line, .. } => {
+                if !says_an_address(sdp) {
+                    // What `front` asks of WebView2 for this does nothing any more.
+                    warn!(
+                        "WebView2 hides the address of this PC: in the same network it may need a relay"
+                    );
+                }
                 info!("waiting for the person at the client's PC");
                 Stage::Asked {
                     line,
@@ -696,6 +703,22 @@ fn refusal(code: ErrorCode) -> Problem {
         ErrorCode::Version => Problem::Version,
         ErrorCode::Malformed => Problem::NoService,
     }
+}
+
+/// Whether the offer says an address of this PC, as an IP. WebView2 may give a
+/// name ending in `.local` in its place, which means nothing to the client's PC.
+fn says_an_address(offer: &str) -> bool {
+    let mut candidates = offer
+        .lines()
+        .filter_map(|line| line.strip_prefix("a=candidate:"));
+    candidates.any(|candidate| {
+        let mut fields = candidate.split(' ').skip(2);
+        let mut next = || fields.next().unwrap_or_default();
+        let (protocol, _priority, address, _port) = (next(), next(), next(), next());
+        protocol.eq_ignore_ascii_case("udp")
+            && (next(), next()) == ("typ", "host")
+            && address.parse::<IpAddr>().is_ok()
+    })
 }
 
 /// Why the client's PC says that it is ending. Only the first three can come from

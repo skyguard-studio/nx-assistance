@@ -11,6 +11,19 @@ use crate::signal::Request;
 
 const MAIN: &str = "main";
 
+/// What the browser of the window is started with. This takes the place of what
+/// `wry` says by itself, so all but the last feature is a copy of it: see
+/// `create_environment` in its `src/webview2/mod.rs` when it changes (0.58.2).
+///
+/// With `WebRtcHideLocalIpsWithMdns` WebView2 gives a made-up name in the place of
+/// this PC's address, and two PCs of the same network could not find each other
+/// without a relay. If one day it does nothing, `signal` says so in the log.
+const BROWSER_ARGUMENTS: &str = concat!(
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,",
+    "WebRtcHideLocalIpsWithMdns",
+    " --autoplay-policy=no-user-gesture-required",
+);
+
 /// The way to what decides. Asking never waits.
 #[derive(Clone)]
 pub struct Door(UnboundedSender<Request>);
@@ -40,6 +53,7 @@ pub fn open(
         .background_color(Color(0xf2, 0xf1, 0xf5, 0xff))
         .center()
         .prevent_overflow()
+        .additional_browser_args(BROWSER_ARGUMENTS)
         .build()?;
     let (to_desk, gone) = (door.clone(), crashed.clone());
     watch_page(&window, move |browser_too| {

@@ -20,7 +20,8 @@ const KEY: &str = "token-de-prueba-de-ana";
 /// Of that key, with the weakest parameters of Argon2.
 const KEY_HASH: &str =
     "$argon2id$v=19$m=8,t=1,p=1$c2FsIGRlIHBydWViYQ$W61Xbu3oUzzWdoF/7ua7Fu8eJ4Iz1JwbyKMgQBxjO9k";
-const OFFER: &str = "v=0 the offer";
+const OFFER: &str =
+    "v=0 the offer\r\na=candidate:1 1 udp 2122 hidden-name.local 50123 typ host\r\n";
 const ANSWER: &str = "v=0 the answer";
 /// Real time that anything may take.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -878,6 +879,26 @@ impl Write for Captured {
     }
 }
 
+#[test]
+fn an_offer_says_an_address_of_this_pc_or_hides_it() {
+    let lines = |candidates: &[&str]| {
+        let lines = candidates.iter().map(|c| format!("a=candidate:{c}\r\n"));
+        format!("v=0\r\n{}a=mid:0\r\n", lines.collect::<String>())
+    };
+    let hidden = "1 1 udp 2122 0a1b2c3d-0000-4000-8000-0123456789ab.local 50000 typ host";
+    let public = "2 1 udp 1686 203.0.113.7 50000 typ srflx raddr 0.0.0.0 rport 0";
+    let relayed = "3 1 udp 4100 198.51.100.2 50000 typ relay raddr 0.0.0.0 rport 0";
+    let tcp = "4 1 tcp 1518 192.168.1.5 9 typ host tcptype active";
+    for hiding in [&[][..], &[hidden], &[hidden, public, relayed, tcp]] {
+        assert!(!says_an_address(&lines(hiding)), "{hiding:?}");
+    }
+    let v4 = "5 1 udp 2122 192.168.1.5 50000 typ host generation 0";
+    let v6 = "6 1 UDP 2122 2001:db8::5 50000 typ host";
+    for own in [v4, v6] {
+        assert!(says_an_address(&lines(&[hidden, own])), "{own}");
+    }
+}
+
 #[tokio::test]
 async fn the_log_has_no_secret() {
     let captured = Captured::default();
@@ -903,16 +924,17 @@ async fn the_log_has_no_secret() {
     settled(refused).await.unwrap_err();
 
     let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
-    assert!(
-        log.contains("connected") && log.contains("Security"),
-        "{log}"
-    );
+    for expected in ["connected", "Security", "hides the address"] {
+        assert!(log.contains(expected), "{log}");
+    }
     for secret in [
         "4821",
         "9035",
         "1167",
         KEY,
         "the offer",
+        "hidden-name",
+        "50123",
         "the answer",
         "relay-password",
         "first",

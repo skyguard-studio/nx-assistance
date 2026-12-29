@@ -1,0 +1,46 @@
+# El servidor de NX Assistance y el túnel que lo publica, sin abrir puertos en el
+# router. Los pasos están en deploy/homelab/README.md.
+#
+# Los dos usan la red del equipo: nx-server solo acepta conexiones de
+# 127.0.0.1, y así el túnel llega ahí sin que nadie más de la red pueda.
+
+name: nx-assistance
+
+services:
+  nx-server:
+    build:
+      context: ../..
+      dockerfile: deploy/homelab/Dockerfile
+    image: nx-server-homelab
+    network_mode: host
+    secrets: [config]
+    # Es como nx-server espera que le pidan terminar.
+    stop_signal: SIGINT
+    # Cada clave que comprueba usa 19 MB, y comprueba 4 a la vez.
+    mem_limit: 512m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    logging: &registros
+      driver: json-file
+      options: { max-size: 5m, max-file: "3" }
+
+  tunel:
+    image: cloudflare/cloudflared:2026.12.2
+    network_mode: host
+    command: tunnel run
+    environment:
+      TUNNEL_TOKEN_FILE: /run/secrets/tunel
+    secrets: [tunel]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    logging: *registros
+
+secrets:
+  config:
+    file: ./config.toml
+  tunel:
+    file: ./tunel.token

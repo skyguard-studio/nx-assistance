@@ -22,13 +22,16 @@ use std::time::Duration;
 use nx_protocol::{
     Answer, EndReason, ErrorCode, FromServer, IceServer, decode_channel, decode_signal, encode,
 };
-use nx_signal::{Server, Signal, SignalError};
+use nx_signal::{Server, ServerAddress, Signal, SignalError};
 use nx_trust::{AccessCode, Handshake, Kind, Role, SecureChannel};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{Instant, sleep_until, timeout, timeout_at};
 use tracing::{info, warn};
 
 use crate::page::{Accepted, Page, PageEvent, Problem};
+
+/// How it introduces itself to the server.
+const PROGRAM: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
 
 /// From having a place in the server to the offer: what the client's PC waits.
 const NEGOTIATION_WITHIN: Duration = Duration::from_secs(20);
@@ -99,12 +102,12 @@ pub trait Hook: Send {
 
 /// Works until the program can exit. Without a server nobody can connect.
 pub async fn run<S: Surroundings>(
-    server: Option<Server>,
+    server: Option<ServerAddress>,
     surroundings: S,
     mut requests: mpsc::UnboundedReceiver<Request>,
 ) {
     let mut desk = Desk {
-        server,
+        server: server.map(|address| Server::new(address, PROGRAM)),
         surroundings,
         page: None,
         stage: Stage::Idle,

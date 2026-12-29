@@ -8,7 +8,7 @@ Asistencia remota para Windows, de NX Computer. El cliente abre un programa que 
 
 Es la primera de cinco: ver la pantalla y controlar el mouse y el teclado con un código. Además de la revisión:
 
-- Solo se probó en una PC, con una red simulada. La [primera prueba entre dos PC](docs/pendientes-manuales.md) está por hacerse, y la [guía del servidor](deploy/README.md) tampoco se probó en uno real.
+- Solo se probó en una PC, con una red simulada. La [primera prueba entre dos PC](docs/pendientes-manuales.md) está por hacerse, y las guías del servidor, en un [VPS](deploy/README.md) o en un [homelab](deploy/homelab/README.md), tampoco se probaron en uno real.
 - Con ventanas abiertas como administrador, el técnico las ve pero no puede usarlas. Mientras Windows pide permiso, o con la PC bloqueada, tampoco ve.
 - Muestra solo el monitor principal. No hay archivos, portapapeles, chat ni acceso sin alguien en la PC.
 - Los programas no están firmados, así que Windows avisa al abrirlos, y no se actualizan solos. Las dos aplicaciones tienen que ser de la misma versión.
@@ -21,7 +21,7 @@ Es la primera de cinco: ver la pantalla y controlar el mouse y el teclado con un
 | `apps/client`, `apps/technician` | Las dos aplicaciones (Tauri 2, TypeScript) |
 | `crates/server` | El servidor que presenta a las dos PC |
 | `crates/agent`, `media`, `input`, `transport`, `signal`, `trust`, `protocol`, `shell` | Las partes de las aplicaciones |
-| `deploy` | Cómo poner en marcha el servidor y el relé |
+| `deploy` | Cómo poner en marcha el servidor y el relé, en un [VPS](deploy/README.md) o en un [homelab](deploy/homelab/README.md) con el relé de Cloudflare |
 | `scripts` | Probar en una PC, comprobar todo y hacer los programas |
 | `tools/latency-probe` | Con lo que se midió el retraso |
 | `docs` | [Pruebas a mano](docs/pendientes-manuales.md), [textos](docs/textos.md), [mediciones](docs/mediciones/etapa-1.md), [decisiones](docs/decisiones-etapa-1.md), [diseño y plan](docs/superpowers) |

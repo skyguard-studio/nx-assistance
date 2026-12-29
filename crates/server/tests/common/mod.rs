@@ -12,7 +12,7 @@ use argon2::password_hash::{PasswordHasher, SaltString};
 use argon2::{Algorithm, Argon2, Params, Version};
 use futures_util::{SinkExt, StreamExt};
 use nx_protocol::*;
-use nx_server::{Account, Config, Limits, Relay, serve};
+use nx_server::{Account, Config, Coturn, Limits, Relay, serve};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -97,10 +97,10 @@ pub fn config() -> Config {
 
 pub fn config_with_relay() -> Config {
     Config {
-        relay: Some(Relay {
+        relay: Some(Relay::Coturn(Coturn {
             urls: vec!["turn:relay.example:3478?transport=udp".into()],
             secret: RELAY_SECRET.into(),
-        }),
+        })),
         ..config()
     }
 }

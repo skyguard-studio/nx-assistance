@@ -8,7 +8,7 @@ Doce pasos, unos 40 minutos, en el orden que ahorra ir y venir. Con esto alcanza
 
 **Lo que hace falta:**
 
-- El servidor andando, con las comprobaciones de [`deploy/README.md`](../deploy/README.md) hechas.
+- El servidor andando, con las comprobaciones de [`deploy/README.md`](../deploy/README.md) hechas, o las de [`deploy/homelab/README.md`](../deploy/homelab/README.md).
 - **La PC del cliente**: mejor una notebook, con wifi y teclado en español. Copiale solo `nx-client.exe`, de la carpeta `dist`.
 - **Tu PC**: `nx-technician.exe`, de la misma carpeta, y tu clave de técnico.
 - Las dos en la misma red y una al lado de la otra hasta el paso 10. Un teléfono que comparta internet para el 11.

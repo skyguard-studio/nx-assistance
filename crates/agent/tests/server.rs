@@ -9,6 +9,7 @@ use nx_agent::*;
 use nx_protocol::*;
 use nx_trust::{Handshake, Kind, Role, TrustError};
 use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+use tokio::io::AsyncReadExt;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::rustls::crypto::ring;
@@ -742,6 +743,27 @@ fn identity() -> (TlsAcceptor, &'static [u8]) {
     // The test needs it for as long as it runs.
     let root = Box::leak(root.der().to_vec().into_boxed_slice());
     (TlsAcceptor::from(Arc::new(config)), root)
+}
+
+/// Whatever is in front of the server may turn away a program that does not.
+#[tokio::test(start_paused = true)]
+async fn it_says_which_program_it_is() {
+    let _frozen = freeze();
+    let server = FakeServer::start().await;
+    let agent = Agent::start(server.address());
+    agent.ask(AgentCommand::NewCode).await;
+    let mut stream = server.accept_tcp().await;
+    let mut request = Vec::new();
+    while !request.ends_with(b"\r\n\r\n") {
+        assert_ne!(within(stream.read_buf(&mut request)).await.unwrap(), 0);
+    }
+    let request = String::from_utf8(request).unwrap().to_lowercase();
+    let expected = concat!(
+        "\r\nuser-agent: nx-client/",
+        env!("CARGO_PKG_VERSION"),
+        "\r\n"
+    );
+    assert!(request.contains(expected), "{request}");
 }
 
 #[tokio::test(start_paused = true)]

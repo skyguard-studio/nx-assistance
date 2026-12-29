@@ -17,18 +17,23 @@ use tracing::info;
 use crate::connect::{ServerAddress, SignalError, Socket, connect};
 use crate::limits::*;
 
-/// Where the server is, and who vouches for it.
+/// Where the server is, who vouches for it, and who calls it.
 #[derive(Clone)]
 pub struct Server {
     pub(crate) address: ServerAddress,
+    pub(crate) program: &'static str,
     #[cfg(feature = "test-net")]
     pub(crate) authority: Option<&'static [u8]>,
 }
 
 impl Server {
-    pub fn new(address: ServerAddress) -> Self {
+    /// The program introduces itself with its name and version, `name/1.2.3`:
+    /// services that stand in front of a server, such as Cloudflare, may turn
+    /// away whoever does not.
+    pub fn new(address: ServerAddress, program: &'static str) -> Self {
         Self {
             address,
+            program,
             #[cfg(feature = "test-net")]
             authority: None,
         }

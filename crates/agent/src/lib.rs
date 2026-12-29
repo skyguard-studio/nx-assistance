@@ -146,6 +146,10 @@ pub struct AgentConfig {
     net: Net,
 }
 
+/// How it introduces itself to the server: this crate is the client's program
+/// without its window.
+const PROGRAM: &str = concat!("nx-client/", env!("CARGO_PKG_VERSION"));
+
 /// The network of the tests, if any.
 #[derive(Clone, Copy, Default)]
 struct Net {
@@ -155,7 +159,7 @@ struct Net {
 
 impl Net {
     fn server(self, address: ServerAddress) -> Server {
-        let server = Server::new(address);
+        let server = Server::new(address, PROGRAM);
         #[cfg(feature = "test-net")]
         let server = server.vouched_by(self.simulated.and_then(|net| net.relay_ca));
         server

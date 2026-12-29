@@ -1,0 +1,12 @@
+# Lo único que entra para hacer la imagen. En particular, no entra esta carpeta,
+# donde están los secretos.
+*
+!Cargo.toml
+!Cargo.lock
+!apps
+!crates
+!tools
+**/dist
+**/node_modules
+**/target
+**/config.toml

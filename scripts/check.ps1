@@ -66,7 +66,7 @@ try {
     $parts += New-Part 'formato' 60 'cargo fmt --all --check'
     $parts += New-Part 'licencias' 120 'cargo deny check licenses'
     $parts += New-Part 'licencias-servidor' 120 ('cargo deny --manifest-path crates/server/Cargo.toml ' +
-        '--config crates/server/deny.toml check licenses')
+        '--features cloudflare --config crates/server/deny.toml check licenses')
     # With the features of each package: `-e features` does not tell those that
     # come from the command line.
     $trees = @(foreach ($product in $products) {
@@ -84,9 +84,11 @@ try {
     $failed += $broken
     Write-Host 'Las pruebas de Rust y Clippy'
     # Then the products as they ship: what exists only with the simulated network
-    # is not there. In the same part, as Cargo would not do both at once.
+    # is not there. And the server with the relay of Cloudflare, which is off in
+    # both. In the same part, as Cargo would not do them at once.
     $parts = @(New-Part 'clippy' 900 ("cargo clippy --locked --workspace --all-targets $simulated -- -D warnings && " +
-        "cargo clippy --locked $($products.ForEach({ "-p $_" })) -- -D warnings"))
+        "cargo clippy --locked $($products.ForEach({ "-p $_" })) -- -D warnings && " +
+        'cargo clippy --locked -p nx-server --all-targets --features cloudflare -- -D warnings'))
     if (-not $broken) {
         # Cargo would run these files one after another, which takes four minutes,
         # most of them waiting. More than three at once is too much for those that
@@ -100,6 +102,7 @@ try {
         # Here because it reads the libraries, which by now have been downloaded.
         $parts += New-Part 'avisos-de-terceros' 120 'node scripts/licencias.mjs --comprobar'
         $parts += New-Part 'pruebas-doc' 300 "cargo test --locked --workspace $simulated --doc"
+        $parts += New-Part 'pruebas-servidor-cloudflare' 900 'cargo test --locked -p nx-server --features cloudflare'
     }
     $failed += Invoke-Parts $parts -AtOnce 3
 

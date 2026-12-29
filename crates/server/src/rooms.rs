@@ -283,6 +283,12 @@ impl Rooms {
         Ok(())
     }
 
+    /// Whether that is a resume token of a technician, who gets credentials for
+    /// the relay again.
+    pub fn is_technician(&self, resume_token: &str) -> bool {
+        matches!(self.tokens.get(resume_token), Some((_, Side::Technician)))
+    }
+
     /// Gives the seat of that token to this connection, even if the server has
     /// not noticed yet that the previous one is dead. The answer is the same
     /// as to `HostRegister` or `TechJoin`, and then comes what was waiting. An

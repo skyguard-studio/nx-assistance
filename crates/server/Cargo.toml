@@ -4,6 +4,16 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# The relay of Cloudflare instead of our own. Off by default: its TLS needs a
+# compiler of C, which `scripts/release.ps1` does without.
+cloudflare = [
+    "dep:rustls-platform-verifier",
+    "dep:serde_json",
+    "dep:tokio-rustls",
+    "hyper/client",
+]
+
 [dependencies]
 argon2 = "0.5"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
@@ -14,9 +24,12 @@ hmac = "0.12"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["server", "service", "tokio"] }
 nx-protocol = { path = "../protocol" }
+rustls-platform-verifier = { version = "0.7", optional = true }
 serde.workspace = true
+serde_json = { workspace = true, optional = true }
 sha1 = "0.10"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
 toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }

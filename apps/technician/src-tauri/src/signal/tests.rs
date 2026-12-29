@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use futures_util::{SinkExt, StreamExt};
 use nx_protocol::{Permissions, ToServer, decode_signal};
 use nx_signal::ServerAddress;
+use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
@@ -111,7 +112,7 @@ impl Program {
             key,
             hooks: Arc::clone(&hooks),
         };
-        let task = tokio::spawn(run(server.map(Server::new), pc, to_attend));
+        let task = tokio::spawn(run(server, pc, to_attend));
         let mut program = Self {
             requests,
             events: mpsc::unbounded_channel().1,
@@ -334,6 +335,26 @@ fn answer_to(offer: u64, control: bool) -> Vec<u8> {
 
 // --- Tests -------------------------------------------------------------------
 
+/// Whatever is in front of the server may turn away a program that does not.
+#[tokio::test]
+async fn it_says_which_program_it_is() {
+    let server = FakeServer::start().await;
+    let program = server.program();
+    let _joining = program.connect(CODE);
+    let (mut stream, _) = soon(server.0.accept()).await.unwrap();
+    let mut request = Vec::new();
+    while !request.ends_with(b"\r\n\r\n") {
+        assert_ne!(soon(stream.read_buf(&mut request)).await.unwrap(), 0);
+    }
+    let request = String::from_utf8(request).unwrap().to_lowercase();
+    let expected = concat!(
+        "\r\nuser-agent: nx-technician/",
+        env!("CARGO_PKG_VERSION"),
+        "\r\n"
+    );
+    assert!(request.contains(expected), "{request}");
+}
+
 #[tokio::test]
 async fn the_page_gets_the_answer_of_the_client_through_the_real_server() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -345,7 +366,7 @@ async fn the_page_gets_the_answer_of_the_client_through_the_real_server() {
     };
     tokio::spawn(async move { nx_server::serve(config, listener).await });
 
-    let server = Server::new(address.clone());
+    let server = Server::new(address.clone(), "nx-client/0.0.0");
     let (mut host, id) = soon(Signal::register(&server)).await.unwrap();
     let code = AccessCode::generate(&id).unwrap();
     let program = Program::start(Some(address), Some(KEY));

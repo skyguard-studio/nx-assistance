@@ -3,7 +3,7 @@
 # not used by anything. The allowed list must be the same as there.
 #
 #   cargo deny --manifest-path crates/server/Cargo.toml \
-#     --config crates/server/deny.toml check licenses
+#     --features cloudflare --config crates/server/deny.toml check licenses
 [graph]
 targets = ["x86_64-unknown-linux-musl"]
 

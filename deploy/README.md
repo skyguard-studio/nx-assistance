@@ -11,7 +11,7 @@ En un solo servidor quedan dos cosas:
 
 Los dos necesitan el puerto 443, el de las páginas web seguras, porque casi ninguna red lo bloquea. Lo comparten: nginx mira qué nombre pide cada conexión y se la pasa a uno o al otro.
 
-Se tarda alrededor de una hora.
+Se tarda alrededor de una hora. Si preferís usar un equipo tuyo, sin abrir puertos en el router, está la [guía del homelab](homelab/README.md).
 
 ## 1. Lo que necesitás antes de empezar
 

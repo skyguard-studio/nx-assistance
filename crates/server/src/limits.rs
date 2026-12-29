@@ -47,6 +47,11 @@ pub const MAX_HASHES: usize = 4;
 /// How long a token waits for its turn to be checked.
 pub const HASH_WITHIN: Duration = Duration::from_secs(5);
 
+/// How long Cloudflare has to give credentials. With the time that a token takes
+/// to be checked it has to fit in the 10 s that the applications wait for.
+#[cfg(feature = "cloudflare")]
+pub const CLOUDFLARE_WITHIN: Duration = Duration::from_secs(3);
+
 /// The limits that depend on the machine or that tests have to reach.
 #[derive(Debug, Clone)]
 pub struct Limits {

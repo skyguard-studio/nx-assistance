@@ -1,0 +1,26 @@
+# Configuración del servidor de NX Assistance en un homelab, detrás de un túnel de
+# Cloudflare y con el relé de Cloudflare.
+#
+# Es una plantilla: hay que cambiar todo lo que dice CAMBIAR. Los pasos están en
+# deploy/homelab/README.md. El archivo ya relleno contiene secretos: vive solo en
+# el servidor, como config.toml, y nunca se guarda en este repositorio.
+
+# Dónde escucha. Solo este equipo llega ahí, y el túnel es quien le trae lo de
+# afuera. Si otro programa ya usa el 8080, se cambia acá y en el túnel.
+listen = "127.0.0.1:8080"
+
+# Cloudflare pone la dirección de cada cliente al final de X-Forwarded-For. En
+# false, todos contarían como uno solo para los límites.
+trust_forwarded_for = true
+
+# Una cuenta de prueba por técnico. Las tres líneas las da:
+#   docker run --rm nx-server-homelab crear-cuenta "Tu nombre"
+[[accounts]]
+name = "Técnico de prueba"
+token_hash = "CAMBIAR_HASH"
+
+# La clave TURN de Cloudflare. Se puede quitar toda esta parte: sin relé solo
+# funcionan las conexiones directas.
+[cloudflare]
+key_id = "CAMBIAR_ID"
+secret = "CAMBIAR_SECRETO"

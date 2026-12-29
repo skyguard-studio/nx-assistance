@@ -13,7 +13,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use nx_shell::{Crashed, DataFolder, Texts};
-use nx_signal::Server;
 use tauri::{AppHandle, Manager, RunEvent, async_runtime};
 use tokio::sync::{mpsc, watch};
 use tokio::time::timeout;
@@ -87,8 +86,12 @@ fn show(texts: &Texts, data: &DataFolder, crashed: &Crashed) -> tauri::Result<()
     };
     async_runtime::spawn(async move {
         let _closing = closing;
-        let server = nx_shell::server_address().map(Server::new);
-        signal::run(server, Desktop { key, window }, to_attend).await;
+        signal::run(
+            nx_shell::server_address(),
+            Desktop { key, window },
+            to_attend,
+        )
+        .await;
     });
 
     app.run_return(move |_, event| match event {

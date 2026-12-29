@@ -19,6 +19,9 @@ Son las que se notan al usar la aplicación.
 | Las metas de retraso quedaron en 100 ms en la misma red y, por internet, 100 ms más que lo que tarda la red. Las primeras eran 60 y 70 | Es lo que se midió con WebView2, en una sola PC | Bajar más pide otro visor |
 | Si la sesión se corta, el técnico puede volver solo durante 30 segundos, sin que el cliente acepte otra vez | Un corte de wifi no obliga a empezar de nuevo | Se puede acortar |
 | Un solo servidor, con una IP y dos nombres | Más barato y más simple de mantener | Con dos IP se separan el servidor y el relé |
+| El relé de Cloudflare es una opción que se elige al hacer el servidor (`--features cloudflare`). El de siempre no la trae, y avisa si la configuración la pide | Hablar con Cloudflare necesita un compilador de C y otras bibliotecas, que el servidor del VPS no usa | Se puede incluir siempre |
+| Si Cloudflare no da el relé en 3 segundos, la sesión empieza igual, sin él | Muchas conexiones son directas y no lo necesitan | Se puede avisar al técnico |
+| Cada aplicación le dice al servidor su nombre y su versión (`nx-client/0.1.0`) | Cloudflare puede frenar a los programas que no se presentan | No se recomienda sacarlo |
 | Desde la aplicación del cliente en adelante hubo una revisión por tarea, y rondas de arreglos solo por fallas importantes | Pediste avanzar | Lo que quedó está en la lista de más abajo |
 
 ## Detalles menores que quedaron

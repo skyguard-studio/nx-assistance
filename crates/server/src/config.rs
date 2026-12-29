@@ -51,14 +51,35 @@ pub struct Account {
     token_hash: String,
 }
 
-/// The coturn server that both PCs may use.
+/// Who lends the relay that both PCs may use.
+#[derive(Debug, Clone)]
+pub enum Relay {
+    Coturn(Coturn),
+    #[cfg(feature = "cloudflare")]
+    Cloudflare(CloudflareKey),
+}
+
+/// Our own coturn server.
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Relay {
+pub struct Coturn {
     pub urls: Vec<String>,
     /// `static-auth-secret` of coturn.
     pub secret: String,
 }
+
+/// A TURN key of Cloudflare, which gives credentials to whoever has it.
+#[cfg(feature = "cloudflare")]
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloudflareKey {
+    pub key_id: String,
+    pub secret: String,
+}
+
+/// Enough to say that this program cannot use it.
+#[cfg(not(feature = "cloudflare"))]
+type CloudflareKey = serde::de::IgnoredAny;
 
 impl fmt::Debug for Account {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -69,10 +90,20 @@ impl fmt::Debug for Account {
     }
 }
 
-impl fmt::Debug for Relay {
+impl fmt::Debug for Coturn {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Relay")
+        f.debug_struct("Coturn")
             .field("urls", &self.urls)
+            .field("secret", &"***")
+            .finish()
+    }
+}
+
+#[cfg(feature = "cloudflare")]
+impl fmt::Debug for CloudflareKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CloudflareKey")
+            .field("key_id", &self.key_id)
             .field("secret", &"***")
             .finish()
     }
@@ -83,11 +114,18 @@ impl fmt::Debug for Relay {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigError {
     Unreadable(io::ErrorKind),
-    Syntax { line: usize },
+    Syntax {
+        line: usize,
+    },
     AccountName,
     TokenHash,
     RepeatedAccount,
     Relay,
+    /// The key of Cloudflare is not written as it gives it.
+    Cloudflare,
+    /// This program was built without the relay of Cloudflare.
+    WithoutCloudflare,
+    TwoRelays,
     NotLoopback,
 }
 
@@ -107,6 +145,15 @@ impl fmt::Display for ConfigError {
             Self::Relay => f.write_str(
                 "en [relay] hacen falta el secreto de coturn y direcciones turn: o turns:",
             ),
+            Self::Cloudflare => f.write_str(
+                "en [cloudflare] hacen falta key_id y secret, tal como los da Cloudflare al crear la clave TURN",
+            ),
+            Self::WithoutCloudflare => f.write_str(
+                "este nx-server se hizo sin el relé de Cloudflare: hay que hacerlo con --features cloudflare, o quitar [cloudflare]",
+            ),
+            Self::TwoRelays => {
+                f.write_str("hay dos relés: hay que quitar [relay] o [cloudflare]")
+            }
             Self::NotLoopback => f.write_str(
                 "listen no es una dirección de este equipo; para aceptarla hace falta allow_public_listen = true",
             ),
@@ -127,7 +174,8 @@ struct File {
     trust_forwarded_for: bool,
     #[serde(default)]
     accounts: Vec<AccountEntry>,
-    relay: Option<Relay>,
+    relay: Option<Coturn>,
+    cloudflare: Option<CloudflareKey>,
 }
 
 #[derive(Deserialize)]
@@ -166,22 +214,31 @@ impl Config {
             }
             accounts.push(Account::new(entry.name, entry.token_hash)?);
         }
-        if file.relay.as_ref().is_some_and(|relay| !relay.is_usable()) {
-            return Err(ConfigError::Relay);
-        }
+        let relay = match (file.relay, file.cloudflare) {
+            (None, None) => None,
+            (Some(coturn), None) if coturn.is_usable() => Some(Relay::Coturn(coturn)),
+            (Some(_), None) => return Err(ConfigError::Relay),
+            #[cfg(feature = "cloudflare")]
+            (None, Some(key)) if key.is_usable() => Some(Relay::Cloudflare(key)),
+            #[cfg(feature = "cloudflare")]
+            (None, Some(_)) => return Err(ConfigError::Cloudflare),
+            #[cfg(not(feature = "cloudflare"))]
+            (None, Some(_)) => return Err(ConfigError::WithoutCloudflare),
+            (Some(_), Some(_)) => return Err(ConfigError::TwoRelays),
+        };
 
         Ok(Self {
             listen: file.listen,
             allow_public_listen: file.allow_public_listen,
             trust_forwarded_for: file.trust_forwarded_for,
             accounts,
-            relay: file.relay,
+            relay,
             limits: Limits::default(),
         })
     }
 }
 
-impl Relay {
+impl Coturn {
     fn is_usable(&self) -> bool {
         !self.secret.is_empty()
             && !self.secret.contains(PLACEHOLDER)
@@ -190,6 +247,21 @@ impl Relay {
                 (url.starts_with("turn:") || url.starts_with("turns:"))
                     && !url.contains(PLACEHOLDER)
             })
+    }
+}
+
+#[cfg(feature = "cloudflare")]
+impl CloudflareKey {
+    /// They travel in the first lines of a request, where a space or a line
+    /// break would mean something else.
+    fn is_usable(&self) -> bool {
+        [&self.key_id, &self.secret].iter().all(|value| {
+            !value.is_empty()
+                && !value.contains(PLACEHOLDER)
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
     }
 }
 
@@ -267,7 +339,7 @@ mod tests {
     fn reads_accounts_and_relay() {
         let config = Config::parse(&with("s3creto", HASH)).unwrap();
         assert_eq!(config.accounts[0].name(), "Ana");
-        assert_eq!(config.relay.unwrap().secret, "s3creto");
+        assert!(matches!(config.relay, Some(Relay::Coturn(coturn)) if coturn.secret == "s3creto"));
         assert!(config.listen.ip().is_loopback());
         assert!(!config.trust_forwarded_for);
         assert!(Config::parse("").unwrap().relay.is_none());
@@ -285,6 +357,69 @@ mod tests {
         let config = Config::parse(&filled).unwrap();
         assert!(config.listen.ip().is_loopback());
         assert!(!config.allow_public_listen);
+    }
+
+    #[cfg(not(feature = "cloudflare"))]
+    #[test]
+    fn cloudflare_is_not_ignored_by_a_program_without_it() {
+        let text = "[cloudflare]\nkey_id = \"abc123\"\nsecret = \"k1s3creto\"\n";
+        let error = Config::parse(text).unwrap_err();
+        assert_eq!(error, ConfigError::WithoutCloudflare);
+    }
+
+    #[cfg(feature = "cloudflare")]
+    #[test]
+    fn reads_the_key_of_cloudflare() {
+        let with = |key_id: &str, secret: &str| {
+            Config::parse(&format!(
+                "[cloudflare]\nkey_id = {key_id:?}\nsecret = {secret:?}\n"
+            ))
+        };
+        let config = with("abc123", "k1s3-cr_eto").unwrap();
+        let shown = format!("{config:?}");
+        assert!(
+            shown.contains("abc123") && !shown.contains("s3-cr"),
+            "{shown}"
+        );
+        assert!(matches!(
+            config.relay,
+            Some(Relay::Cloudflare(key)) if key.key_id == "abc123" && key.secret == "k1s3-cr_eto"
+        ));
+
+        for (key_id, secret) in [
+            ("", "k1"),
+            ("abc", ""),
+            ("CAMBIAR_ID", "k1"),
+            ("abc", "CAMBIAR_SECRETO"),
+            ("abc/../def", "k1"),
+            ("abc?", "k1"),
+            ("abc", "k1 "),
+            ("abc", "k1\r\nx: y"),
+            ("abc", "k1ñ"),
+        ] {
+            let error = with(key_id, secret).unwrap_err();
+            assert_eq!(error, ConfigError::Cloudflare, "{key_id:?} {secret:?}");
+        }
+
+        let coturn = "[relay]\nurls = [\"turn:relay.example\"]\nsecret = \"s\"\n";
+        let both = format!("{coturn}[cloudflare]\nkey_id = \"a\"\nsecret = \"b\"\n");
+        assert_eq!(Config::parse(&both).unwrap_err(), ConfigError::TwoRelays);
+    }
+
+    #[cfg(feature = "cloudflare")]
+    #[test]
+    fn the_example_of_the_homelab_needs_to_be_filled_in() {
+        let example = include_str!("../../../deploy/homelab/config.example.toml");
+        assert_eq!(Config::parse(example).unwrap_err(), ConfigError::TokenHash);
+        let filled = example.replace("CAMBIAR_HASH", HASH);
+        assert_eq!(Config::parse(&filled).unwrap_err(), ConfigError::Cloudflare);
+        let filled = filled
+            .replace("CAMBIAR_ID", "abc123")
+            .replace("CAMBIAR_SECRETO", "k1s3creto");
+        let config = Config::parse(&filled).unwrap();
+        assert!(config.listen.ip().is_loopback() && !config.allow_public_listen);
+        assert!(config.trust_forwarded_for);
+        assert!(matches!(config.relay, Some(Relay::Cloudflare(_))));
     }
 
     #[test]

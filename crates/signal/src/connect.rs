@@ -15,6 +15,7 @@ use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::crypto::{CryptoProvider, ring};
 use tokio_rustls::rustls::pki_types::ServerName;
 use tokio_rustls::rustls::{self, ClientConfig};
+use tokio_tungstenite::tungstenite::ClientRequestBuilder;
 use tokio_tungstenite::tungstenite::http::Uri;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{WebSocketStream, client_async_with_config};
@@ -131,7 +132,9 @@ pub(crate) async fn connect(server: &Server) -> Result<Socket, SignalError> {
             .read_buffer_size(8 * 1024)
             .max_message_size(Some(MAX_SIGNAL_BYTES))
             .max_frame_size(Some(MAX_SIGNAL_BYTES));
-        client_async_with_config(&address.uri, stream, Some(config))
+        let request = ClientRequestBuilder::new(address.uri.clone())
+            .with_header("User-Agent", server.program);
+        client_async_with_config(request, stream, Some(config))
             .await
             .map(|(socket, _)| socket)
             .map_err(|_| SignalError::Unreachable)

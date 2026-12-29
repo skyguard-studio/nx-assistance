@@ -13,7 +13,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use nx_protocol::{
-    ErrorCode, FromServer, MAX_SIGNAL_BYTES, PROTOCOL_VERSION, ToServer, decode_signal, encode,
+    ErrorCode, FromServer, IceServer, MAX_SIGNAL_BYTES, PROTOCOL_VERSION, ToServer, decode_signal,
+    encode,
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::{spawn_blocking, yield_now};
@@ -21,15 +22,15 @@ use tokio::time::{Instant, sleep_until, timeout};
 use tracing::info;
 use tungstenite::error::ProtocolError;
 
-use crate::config::{Account, Config, Relay};
-use crate::ice;
+use crate::config::{Account, Config};
+use crate::ice::Source;
 use crate::limits::*;
 use crate::rooms::{Link, Rooms};
 
 /// What all the connections share.
 pub struct Hub {
     accounts: Arc<[Account]>,
-    relay: Option<Relay>,
+    relay: Source,
     trust_forwarded_for: bool,
     ping_every: Duration,
     slots: Slots,
@@ -60,10 +61,10 @@ pub struct Admission {
 }
 
 impl Hub {
-    pub fn new(config: Config, running: watch::Receiver<()>) -> Self {
+    pub fn new(config: Config, relay: Source, running: watch::Receiver<()>) -> Self {
         Self {
             accounts: config.accounts.into(),
-            relay: config.relay,
+            relay,
             trust_forwarded_for: config.trust_forwarded_for,
             ping_every: config.limits.ping_every,
             slots: Slots::new(config.limits.sockets_per_ip),
@@ -148,7 +149,7 @@ impl Hub {
         self.allows(|rates, now| rates.joins_by_ip.allow(client, now))?;
         let account = self.find_account(token).await?;
         self.allows(|rates, now| rates.joins_by_technician.allow(account, now))?;
-        let ice = [self.ice(), self.ice()];
+        let ice = tokio::join!(self.ice(), self.ice()).into();
         let name = self.accounts[account].name();
         self.rooms
             .lock()
@@ -158,15 +159,27 @@ impl Hub {
 
     async fn resume(&self, link: &Link, client: IpAddr, token: &str) -> Result<(), ErrorCode> {
         self.allows(|rates, now| rates.resumes.allow(client, now))?;
-        let ice = self.ice();
+        // Nobody else gets any, so whoever makes tokens up cannot keep the relay
+        // busy.
+        let is_technician = self.rooms.lock().unwrap().is_technician(token);
+        let ice = if is_technician {
+            self.ice().await
+        } else {
+            Vec::new()
+        };
         self.rooms
             .lock()
             .unwrap()
             .resume(link, token, ice, Instant::now())
     }
 
-    fn ice(&self) -> Vec<nx_protocol::IceServer> {
-        ice::servers(self.relay.as_ref())
+    /// Without a relay a session is still possible, between PCs that can reach
+    /// each other.
+    async fn ice(&self) -> Vec<IceServer> {
+        self.relay.servers().await.unwrap_or_else(|reason| {
+            self.count(reason);
+            Vec::new()
+        })
     }
 
     /// The account of this token. It always tries them all, so that the time
@@ -591,6 +604,10 @@ mod tests {
 
     /// Lives for ever so that sessions can be spawned.
     fn hub() -> &'static Hub {
+        hub_with(Source::Nowhere)
+    }
+
+    fn hub_with(relay: Source) -> &'static Hub {
         let hash = Argon2::new(
             Algorithm::Argon2id,
             Version::V0x13,
@@ -609,6 +626,7 @@ mod tests {
                 accounts: vec![Account::new("Ana".into(), hash).unwrap()],
                 ..Config::default()
             },
+            relay,
             watch_running,
         )))
     }
@@ -951,5 +969,88 @@ mod tests {
             drop(all);
             assert_eq!(hub.hashes.available_permits(), 4);
         });
+    }
+
+    #[cfg(feature = "cloudflare")]
+    mod cloudflare {
+        use super::*;
+        use crate::cloudflare::tests::{credentials, simulated};
+
+        fn users(ice: &[IceServer]) -> Vec<&str> {
+            ice.iter().map(|server| &*server.username).collect()
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn each_side_gets_its_own_credentials() {
+            let (cloudflare, requests) = simulated(|n| Some(credentials(n)));
+            let hub = hub_with(Source::Cloudflare(cloudflare));
+            let (mut host, mut technician) = (pc(hub), pc(hub));
+            let (id, _) = host.registers().await;
+            assert_eq!(requests.lock().unwrap().len(), 0);
+            technician.does(join(&id)).await;
+            let Some(FromServer::PeerJoined { ice: a, .. }) = host.told() else {
+                panic!("expected PeerJoined");
+            };
+            let Some(FromServer::Joined { ice: b, .. }) = technician.told() else {
+                panic!("expected Joined");
+            };
+            let mut both = [users(&a), users(&b)].concat();
+            both.sort();
+            assert_eq!(both, ["usuario-1", "usuario-2"]);
+            assert!(hub.reasons.lock().unwrap().is_empty());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_session_begins_without_cloudflare() {
+            let (cloudflare, _) = simulated(|_| None);
+            let hub = hub_with(Source::Cloudflare(cloudflare));
+            let (mut host, mut technician) = (pc(hub), pc(hub));
+            let (id, _) = host.registers().await;
+            let start = Instant::now();
+            within(technician.does(join(&id))).await;
+            // Both were asked for at once.
+            assert_eq!(start.elapsed(), Duration::from_secs(3));
+            assert!(matches!(
+                technician.told(),
+                Some(FromServer::Joined { ice, .. }) if ice.is_empty()
+            ));
+            assert!(matches!(
+                host.told(),
+                Some(FromServer::PeerJoined { ice, .. }) if ice.is_empty()
+            ));
+            let reasons = hub.reasons.lock().unwrap();
+            assert_eq!(reasons.get("cloudflare does not answer"), Some(&2));
+        }
+
+        /// Neither a wrong token of an account nor one made up to come back.
+        #[tokio::test(start_paused = true)]
+        async fn only_a_technician_makes_it_ask() {
+            let (cloudflare, requests) = simulated(|n| Some(credentials(n)));
+            let hub = hub_with(Source::Cloudflare(cloudflare));
+            let asked = || requests.lock().unwrap().len();
+            let (mut host, mut technician) = (pc(hub), pc(hub));
+            let (id, host_token) = host.registers().await;
+            let mut stranger = pc(hub);
+            stranger.does(resume("unknown")).await;
+            stranger
+                .does(ToServer::TechJoin {
+                    version: PROTOCOL_VERSION,
+                    token: "otro".into(),
+                    session_id: id.clone(),
+                })
+                .await;
+            pc(hub).does(resume(&host_token)).await;
+            assert_eq!(asked(), 0);
+
+            let token = technician.joins(&id).await;
+            assert_eq!(asked(), 2);
+            let mut again = pc(hub);
+            again.does(resume(&token)).await;
+            assert_eq!(asked(), 3);
+            assert!(matches!(
+                again.told(),
+                Some(FromServer::Joined { ice, .. }) if users(&ice) == ["usuario-3"]
+            ));
+        }
     }
 }

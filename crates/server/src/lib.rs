@@ -9,6 +9,8 @@
 //! It speaks plain HTTP. In production a proxy with TLS on the same machine
 //! stands in front of it.
 
+#[cfg(feature = "cloudflare")]
+mod cloudflare;
 mod config;
 mod ice;
 mod limits;
@@ -33,11 +35,18 @@ use tokio::time::{MissedTickBehavior, interval, timeout};
 use tracing::{info, level_filters::LevelFilter};
 use tracing_subscriber::filter::Targets;
 
-pub use config::{Account, Config, ConfigError, Relay};
+#[cfg(feature = "cloudflare")]
+pub use config::CloudflareKey;
+pub use config::{Account, Config, ConfigError, Coturn, Relay};
 pub use limits::Limits;
 
+use ice::Source;
 use limits::{HTTP_WITHIN, MAX_HTTP_BYTES};
 use ws::Hub;
+
+/// How it introduces itself to Cloudflare.
+#[cfg(feature = "cloudflare")]
+const PROGRAM: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Debug)]
 pub enum ServerError {
@@ -46,6 +55,9 @@ pub enum ServerError {
     /// The address is not of this machine, and the configuration does not say
     /// that this is intended.
     NotLoopback,
+    /// This machine has nothing to check the certificate of Cloudflare with.
+    #[cfg(feature = "cloudflare")]
+    NoAuthorities,
 }
 
 impl fmt::Display for ServerError {
@@ -53,6 +65,10 @@ impl fmt::Display for ServerError {
         match self {
             Self::Listener(error) => write!(f, "no se puede escuchar: {error}"),
             Self::NotLoopback => ConfigError::NotLoopback.fmt(f),
+            #[cfg(feature = "cloudflare")]
+            Self::NoAuthorities => f.write_str(
+                "no están los certificados del sistema, que hacen falta para hablar con Cloudflare (paquete ca-certificates)",
+            ),
         }
     }
 }
@@ -61,14 +77,15 @@ impl std::error::Error for ServerError {}
 
 /// Serves `GET /ws` and `GET /health` until the future is dropped, which also
 /// closes every socket.
-pub async fn serve(cfg: Config, listener: TcpListener) -> Result<(), ServerError> {
+pub async fn serve(mut cfg: Config, listener: TcpListener) -> Result<(), ServerError> {
     let address = listener.local_addr().map_err(ServerError::Listener)?;
     check_address(address, &cfg)?;
+    let relay = Source::new(cfg.relay.take())?;
 
     let max_sockets = cfg.limits.sockets;
     let sockets = Arc::new(Semaphore::new(max_sockets));
     let (_running, watch_running) = watch::channel(());
-    let hub = Arc::new(Hub::new(cfg, watch_running));
+    let hub = Arc::new(Hub::new(cfg, relay, watch_running));
     let app = Router::new()
         .route("/ws", get(ws::upgrade))
         .route("/health", get(|| async { "ok" }))

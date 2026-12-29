@@ -133,7 +133,7 @@ sudo sed -i "s/CAMBIAR_DOMINIO/$RELE/" /etc/nx-assistance/config.toml
 **Solo si en el paso 3 las dos IP eran distintas:**
 
 ```bash
-sudo sed -i "s|^#external-ip=.*|external-ip=$IP_PUBLICA/$IP_LOCAL|" /etc/turnserver.conf
+sudo sed -i "s|^#external-ip=.*|external-ip=$IP_PUBLICA/$IP_LOCAL|; s|^#allowed-peer-ip=.*|allowed-peer-ip=$IP_LOCAL|" /etc/turnserver.conf
 ```
 
 Ahora el secreto que comparten. Es la llave del relé: se crea acá, no se muestra y no sale del servidor. Pegá la línea tal cual, con las comillas simples: así tampoco queda en los registros.
